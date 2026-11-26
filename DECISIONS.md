@@ -599,7 +599,8 @@
 **Decision:** Scope org-wide admin cache entries with `org:{org_id}:all:`, keep team-scoped entries under `{org_id}:{team_id}:`, reserve `"global:"` for genuinely non-tenant keys, and invalidate both team-specific and `org:{org_id}:all:` cache keys on ingestion writes.
 
 **Reasons:**
-- Guarantees strict cache isolation across tenants in admin overview mode.
+- Guarantees strict cache isolation across organizations in admin overview mode (avoiding the prior `""` empty-prefix fallback).
+- Explicitly separates org-wide aggregate keys (`org:{org_id}:all:`) from per-team keys (`{org_id}:{team_id}:`) so `invalidate_metrics_cache` can delete both the written team's keys and its parent org's rollup keys in one targeted `DEL` batch without Redis `SCAN` or invalidating other teams/orgs.
 
 ---
 
@@ -627,7 +628,8 @@
 **Decision:** Resolve tenant context on `POST /webhooks/github` and `POST /webhooks/jira` strictly from registered per-tenant HMAC secrets in `ENVIRONMENT=production` — returning HTTP `400` if `X-Org-ID` or `X-Team-ID` headers/query parameters are supplied — while permitting explicit header attribution only when `ENVIRONMENT == "local"`. Enforce `403` org ownership checks and `ON CONFLICT DO NOTHING` (`409`) uniqueness when registering webhook secrets via `POST /api/tenants/webhook-secrets`.
 
 **Reasons:**
-- Preserves local seeding workflows while closing multi-tenant webhook spoofing and secret hijacking in production.
+- Closes multi-tenant webhook spoofing and secret hijacking in production (by banning `X-Org-ID`/`X-Team-ID` overrides and requiring registered secret ownership).
+- Environment-gates rather than removes header attribution because local seed scripts (`seed.py`) replay multi-team events against the shared fallback secret without per-team webhook secret registration in Postgres.
 
 ---
 
@@ -641,4 +643,5 @@
 **Decision:** Embed a unique UUID `jti` claim in every refresh JWT, validate it against a Redis revocation blocklist on `POST /auth/jwt/refresh`, and revoke the presented refresh token `jti` (with TTL equal to its remaining lifetime) upon both successful refresh rotation and `POST /auth/jwt/logout`.
 
 **Reasons:**
-- Prevents replay of rotated or logged-out refresh cookies with O(1) Redis lookup overhead.
+- Prevents replay of rotated or logged-out refresh cookies without PostgreSQL round-trips or connection pool contention on `/auth/jwt/refresh`.
+- Revoked `jti`s only need to live until token `exp`; Redis `SET ... ex=<remaining_ttl>` handles automatic expiry natively with O(1) lookups and no cleanup/vacuum jobs (trading Postgres durability—acceptable because token lifetime bounds exposure and `request.app.state.redis` is already on the hot path).
