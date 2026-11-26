@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { searchEvents } from "../lib/api.ts";
+import { searchEvents, splitHighlightSegments } from "../lib/api.ts";
 import { ErrorBanner, SkeletonBlock } from "./PanelState.tsx";
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -9,21 +9,26 @@ export function SearchPanel() {
   const [input, setInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("");
+  const [authorInput, setAuthorInput] = useState<string>("");
+  const [debouncedAuthor, setDebouncedAuthor] = useState<string>("");
   const [rangeFilter, setRangeFilter] = useState<string>("");
 
   useEffect(() => {
-    const trimmed = input.trim();
+    const trimmedQuery = input.trim();
+    const trimmedAuthor = authorInput.trim();
     const timer = window.setTimeout(() => {
-      setDebouncedQuery(trimmed);
+      setDebouncedQuery(trimmedQuery);
+      setDebouncedAuthor(trimmedAuthor);
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [input]);
+  }, [input, authorInput]);
 
   const searchQuery = useQuery({
-    queryKey: ["search", debouncedQuery, typeFilter, rangeFilter],
+    queryKey: ["search", debouncedQuery, typeFilter, debouncedAuthor, rangeFilter],
     queryFn: () =>
       searchEvents(debouncedQuery, {
         type: typeFilter || undefined,
+        author: debouncedAuthor || undefined,
         range: rangeFilter || undefined,
       }),
     enabled: debouncedQuery.length > 0,
@@ -56,6 +61,16 @@ export function SearchPanel() {
               <option value="commit">Commits</option>
               <option value="ticket">Jira Tickets</option>
             </select>
+          </label>
+          <label className="ep-filter-label">
+            Author:
+            <input
+              type="search"
+              className="ep-select"
+              placeholder="Any author"
+              value={authorInput}
+              onChange={(e) => setAuthorInput(e.target.value)}
+            />
           </label>
           <label className="ep-filter-label">
             Range:
@@ -114,10 +129,15 @@ export function SearchPanel() {
                     )}
                   </div>
                   {hit.highlight ? (
-                    <p
-                      className="ep-search-snippet"
-                      dangerouslySetInnerHTML={{ __html: hit.highlight }}
-                    />
+                    <p className="ep-search-snippet">
+                      {splitHighlightSegments(hit.highlight).map((seg, idx) =>
+                        seg.highlighted ? (
+                          <mark key={idx}>{seg.text}</mark>
+                        ) : (
+                          <span key={idx}>{seg.text}</span>
+                        ),
+                      )}
+                    </p>
                   ) : (
                     <p className="ep-search-snippet">{hit.snippet}</p>
                   )}

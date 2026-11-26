@@ -16,6 +16,7 @@ from app.schemas.events import (
 )
 from app.services.cache import invalidate_metrics_cache
 from app.services.es_index import ElasticsearchIndexer
+from app.services.metrics import start_consumer_metrics_server
 from app.services.pubsub import publish_live_event
 
 logger = structlog.get_logger(__name__)
@@ -89,6 +90,7 @@ async def process_jira_message(
 
 async def run() -> None:
     settings = get_settings()
+    start_consumer_metrics_server(8002)
     db_pool = await create_pg_pool(
         settings.DATABASE_URL, service="jira-consumer", min_size=2, max_size=5
     )

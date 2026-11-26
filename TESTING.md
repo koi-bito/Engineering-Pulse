@@ -59,6 +59,7 @@ Comprehensive guide to automated tests, verification boundaries, design trade-of
   - Multi-field boosting verification (`title^3`, `summary^2`, `message^1`) ensuring PR titles outrank commit messages.
   - Typo recovery with `fuzziness: "AUTO"` and `prefix_length: 2`.
   - Precision@1, Mean Reciprocal Rank (MRR), and Normalized Discounted Cumulative Gain (NDCG@5).
+  - **Verification status:** Live ES benchmark execution against a running Elasticsearch container is currently **Blocked: Docker offline**; the table below records offline simulation projections from `simulate_relevance_benchmark()`.
 
 | # | Query | Match Type | Target Entity | Unboosted Score | Boosted Score (`title^3`) | Gain | Status |
 |---|-------|------------|---------------|-----------------|---------------------------|------|--------|
@@ -73,7 +74,7 @@ Comprehensive guide to automated tests, verification boundaries, design trade-of
 | 9 | `sprint velocity` | Ticket Match | Ticket: "Sprint burndown and velocity metrics" | 1.80 | 3.60 | +100% | PASS (Rank 1) |
 | 10 | `grafana dashboard`| Body Match | Commit: "Update Grafana dashboard provisioning json" | 1.50 | 1.50 | 0% | PASS (Rank 1) |
 
-- **Summary Metrics:**
+- **Summary Metrics (Simulated Baseline):**
   - Precision@1: 10/10 (100%)
   - Mean Reciprocal Rank (MRR): 1.000
   - Mean NDCG@5: 1.000
@@ -107,11 +108,10 @@ python -m pytest tests -v
 pytest tests/unit -v
 pytest tests/integration -v
 
-# 3. Frontend unit tests
-node --experimental-strip-types --test frontend/tests/dashboard.test.ts
-
-# 4. Frontend TypeScript build validation
+# 3. Frontend lint, TypeScript build, and unit tests
+npm --prefix frontend run lint
 npm --prefix frontend run build
+node --experimental-strip-types --test frontend/tests/dashboard.test.ts
 
 # 5. Local load benchmark (requires local stack running)
 backend/.venv/Scripts/locust -f backend/locustfile.py --headless -u 5 -r 5 -t 15s --host http://localhost:8000

@@ -48,7 +48,9 @@ aws secretsmanager put-secret-value \
   --secret-string '{
     "github_webhook_secret": "<REPLACE_GITHUB_SECRET>",
     "jira_webhook_secret": "<REPLACE_JIRA_SECRET>",
-    "grafana_admin_password": "<REPLACE_GRAFANA_PASSWORD>"
+    "grafana_admin_password": "<REPLACE_GRAFANA_PASSWORD>",
+    "jwt_secret": "<REPLACE_MIN_32_BYTE_RANDOM_SECRET>",
+    "drain_secret": "<REPLACE_MIN_32_BYTE_RANDOM_SECRET>"
   }'
 ```
 
@@ -175,5 +177,17 @@ aws cloudfront create-invalidation --distribution-id "$CF_DIST_ID" --paths "/ind
   - Alert rules are defined in `infra/prometheus/alert.rules.yml`:
     - `KafkaConsumerLagHigh`: fires when `kafka_consumer_lag > 1000` for 5 minutes.
     - `HighHttpErrorRate`: fires when 5xx errors exceed 5% of traffic for 2 minutes.
+
+## 8. Tenant Onboarding & Secret Rotation
+
+### 8.1 Creating a New Organization & Team
+1. Self-service onboarding: send `POST /api/auth/register` (`{ "email", "password", "org_name", "team_name" }`) to atomically create the organization, initial team, admin user, and team membership.
+2. Adding additional teams inside an existing organization: authenticate as an org `admin` and call `POST /api/teams` (`{ "name": "<team-name>" }`); the creator is automatically added to `team_members`.
+
+### 8.2 Registering or Rotating Tenant Webhook Secrets
+1. In production (`ENVIRONMENT=production`), webhooks reject `X-Org-ID` / `X-Team-ID` headers (`400`) and resolve tenants exclusively from registered webhook secrets.
+2. Call `POST /api/tenants/webhook-secrets` as an authenticated admin with `{ "team_id": "<TEAM_UUID>", "source": "github" | "jira", "secret": "<NEW_HIGH_ENTROPY_SECRET>" }`.
+3. To rotate global fallback/auth secrets (`github_webhook_secret`, `jira_webhook_secret`, `jwt_secret`, `drain_secret`), update `engineering-pulse/app-secrets` in AWS Secrets Manager, re-render `.env` on EC2 (or re-run user-data sync), and execute `docker compose -f docker-compose.prod.yml up -d --build`. Note that rotating `jwt_secret` immediately invalidates active access and refresh tokens.
+
 
 

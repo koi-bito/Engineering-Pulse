@@ -282,3 +282,52 @@ async def test_github_webhook_fast_path_with_team_id(
         assert res.status_code == 202
         assert pool.team_lookups == 1
         assert pool.fetch_all_called == 0  # Proves O(1) direct lookup, no O(N) scan!
+
+
+async def test_production_webhook_rejects_tenant_override_headers(
+    fake_redis: FakeAsyncRedis,
+    fake_s3: FakeS3Archive,
+    fake_kafka: FakeKafkaProducer,
+) -> None:
+    cfg = Settings(
+        ENVIRONMENT="production",
+        ES_ENABLED=False,
+        GITHUB_WEBHOOK_SECRET="prod-gh-secret",
+        JIRA_WEBHOOK_SECRET="prod-jira-secret",
+        JWT_SECRET="prod-super-secret-jwt-key-32-bytes!!",
+        DRAIN_SECRET="prod-drain-secret-123",
+    )
+    app = create_app(settings=cfg, rate_limit_storage_uri="memory://")
+    app.state.redis = fake_redis
+    app.state.s3_archive = fake_s3
+    app.state.kafka_producer = fake_kafka
+
+    body = json.dumps({"action": "opened"}).encode("utf-8")
+    sig = sign_github_payload(body, cfg.GITHUB_WEBHOOK_SECRET)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res_gh = await client.post(
+            "/webhooks/github",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": sig,
+                "X-GitHub-Delivery": "prod-spoof-1",
+                "X-GitHub-Event": "pull_request",
+                "X-Org-ID": "11111111-1111-4000-8000-000000000001",
+                "X-Team-ID": "11111111-1111-4000-8000-000000000011",
+            },
+        )
+        assert res_gh.status_code == 400
+        assert len(fake_kafka.published) == 0
+
+        res_jira = await client.post(
+            "/webhooks/jira",
+            content=b'{"webhookEvent": "jira:issue_created"}',
+            headers={
+                "Content-Type": "application/json",
+                "X-Jira-Webhook-Secret": cfg.JIRA_WEBHOOK_SECRET,
+                "X-Team-ID": "11111111-1111-4000-8000-000000000011",
+            },
+        )
+        assert res_jira.status_code == 400
+        assert len(fake_kafka.published) == 0

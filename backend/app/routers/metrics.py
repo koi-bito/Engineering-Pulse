@@ -197,6 +197,7 @@ async def _search_elasticsearch(
         es_query = match_query
 
     highlight_spec: dict[str, Any] = {
+        "encoder": "html",
         "fields": {
             "title": {"pre_tags": ["<mark>"], "post_tags": ["</mark>"]},
             "summary": {"pre_tags": ["<mark>"], "post_tags": ["</mark>"]},
@@ -205,7 +206,7 @@ async def _search_elasticsearch(
                 "pre_tags": ["<mark>"],
                 "post_tags": ["</mark>"],
             },
-        }
+        },
     }
 
     try:

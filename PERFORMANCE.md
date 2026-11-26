@@ -44,7 +44,9 @@ Stack: local `docker-compose.yml` populated with 90-day realistic historical eve
 
 ## Phase 5 — Elasticsearch Relevance Tuning & Search Latency (2026-11-17)
 
-Evaluation of search relevance scoring and query latency using `scripts/evaluate_search_quality.py` across 10 canonical benchmark developer queries:
+Projected evaluation of search relevance scoring using `scripts/evaluate_search_quality.py` offline simulation (`[SIMULATED]`):
+
+> **Status Note:** Live Elasticsearch benchmark execution (`scripts/evaluate_search_quality.py --es-url ...`) and updated Grafana UI screenshots (`docs/screenshots/`) are **Blocked: Docker offline** until Docker Desktop is started locally.
 
 | Metric | Before Tuning (v1 Standard Analyzer) | After Tuning (v2 Custom Analyzer + Boosting) | Target / SLA | Status |
 | --- | ---: | ---: | ---: | --- |

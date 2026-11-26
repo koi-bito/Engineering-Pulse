@@ -17,8 +17,10 @@ export interface UseWebSocketOptions {
   url?: string;
   enabled?: boolean;
   token?: string | null;
+  teamId?: string | null;
   refreshToken?: () => Promise<string | null>;
   onAuthExpired?: () => void;
+  onAlert?: (alert: LiveFeedEvent) => void;
   maxEvents?: number;
 }
 
@@ -89,8 +91,10 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     url = getWebSocketUrl("/ws/feed"),
     enabled = true,
     token = null,
+    teamId = null,
     refreshToken,
     onAuthExpired,
+    onAlert,
     maxEvents = DEFAULT_MAX_EVENTS,
   } = options;
 
@@ -98,13 +102,18 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
   const [events, setEvents] = useState<LiveFeedEvent[]>([]);
 
   const tokenRef = useRef<string | null>(token);
+  const teamIdRef = useRef<string | null>(teamId);
   const refreshRef = useRef(refreshToken);
   const authExpiredRef = useRef(onAuthExpired);
+  const onAlertRef = useRef(onAlert);
   tokenRef.current = token;
+  teamIdRef.current = teamId;
   refreshRef.current = refreshToken;
   authExpiredRef.current = onAuthExpired;
+  onAlertRef.current = onAlert;
 
   useEffect(() => {
+    setEvents([]);
     if (!enabled) {
       setStatus("idle");
       return;
@@ -137,7 +146,13 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         attempt = 0;
         setStatus("open");
         if (tokenRef.current) {
-          ws.send(JSON.stringify({ type: "auth", token: tokenRef.current }));
+          ws.send(
+            JSON.stringify({
+              type: "auth",
+              token: tokenRef.current,
+              team_id: teamIdRef.current ?? null,
+            }),
+          );
         }
       };
 
@@ -146,6 +161,9 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         const parsed = parseLiveFeedMessage(event.data);
         if (parsed) {
           setEvents((prev) => prependLiveEvent(prev, parsed, maxEvents));
+          if (parsed.type === "alert") {
+            onAlertRef.current?.(parsed);
+          }
         }
       };
 
@@ -196,7 +214,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
         socket.close(1000, "client unmount");
       }
     };
-  }, [url, enabled, maxEvents]);
+  }, [url, enabled, maxEvents, teamId]);
 
   return { status, events };
 }

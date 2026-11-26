@@ -106,7 +106,27 @@ def multi_app(multi_user_db: InMemoryUserDB):
         WEBHOOK_RATE_LIMIT="1000/minute",
     )
     app = create_app(settings=cfg, rate_limit_storage_uri="memory://")
-    app.state.db_pool = FakeQueryPool()
+    pool = FakeQueryPool()
+
+    def default_fetchrow(query: str, *args):
+        if "FROM teams" in query and len(args) >= 2:
+            tid, oid = args[0], args[1]
+            if oid == ORG_A and tid in (TEAM_A1, TEAM_A2):
+                return {"id": tid, "org_id": ORG_A}
+            if oid == ORG_B and tid == TEAM_B1:
+                return {"id": tid, "org_id": ORG_B}
+        if "FROM webhook_registrations" in query and args == ("existing-other-org-secret",):
+            return {
+                "id": uuid.uuid4(),
+                "org_id": ORG_B,
+                "team_id": TEAM_B1,
+                "source": "github",
+                "created_at": None,
+            }
+        return None
+
+    pool.conn.fetchrow_handler = default_fetchrow
+    app.state.db_pool = pool
     app.state.redis = FakeAsyncRedis()
     app.state.s3_archive = FakeS3Archive()
     app.state.kafka_producer = FakeKafkaProducer()
@@ -200,6 +220,26 @@ async def test_webhook_registration_permissions(
         json=payload,
     )
     assert res_cross.status_code == 403
+
+    # 4. Admin A attempts to register Org B's team_id under Org A (403 Forbidden)
+    res_cross_team = await multi_client.post(
+        f"/api/orgs/{ORG_A}/webhooks/register",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"team_id": str(TEAM_B1), "source": "github", "secret": "cross-team-secret-123"},
+    )
+    assert res_cross_team.status_code == 403
+
+    # 5. Secret collision returns 409 Conflict instead of overwriting
+    res_conflict = await multi_client.post(
+        f"/api/orgs/{ORG_A}/webhooks/register",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "team_id": str(TEAM_A1),
+            "source": "github",
+            "secret": "existing-other-org-secret",
+        },
+    )
+    assert res_conflict.status_code == 409
 
 
 @pytest.mark.asyncio
@@ -304,7 +344,7 @@ async def test_context_switching_via_x_team_id_header(
     _, args1 = fake_conn.queries[-1]
     assert str(TEAM_A1) in [str(a) for a in args1]
 
-    # Request with X-Team-ID header -> context switches to Team A2
+    # Request with X-Team-ID header -> context switches to Team A2 for Org A admin
     await multi_client.get(
         "/api/metrics/prs?range=7d",
         headers={
@@ -315,6 +355,44 @@ async def test_context_switching_via_x_team_id_header(
     _, args2 = fake_conn.queries[-1]
     assert str(TEAM_A2) in [str(a) for a in args2]
     assert str(TEAM_A1) not in [str(a) for a in args2]
+
+    # Cross-org switch attempt returns 403
+    res_cross = await multi_client.get(
+        "/api/metrics/prs?range=7d",
+        headers={
+            "Authorization": f"Bearer {token_a}",
+            "X-Team-ID": str(TEAM_B1),
+        },
+    )
+    assert res_cross.status_code == 403
+
+    # Non-member switching to sibling team without team_members row returns 403
+    member_a = multi_user_db.users[uuid.UUID("aaaaaaaa-0000-0000-0000-000000000002")]
+    res_member_switch = await multi_client.get(
+        "/api/metrics/prs?range=7d",
+        headers={
+            "Authorization": f"Bearer {generate_access_token(member_a)}",
+            "X-Team-ID": str(TEAM_A2),
+        },
+    )
+    assert res_member_switch.status_code == 403
+
+    # "all" team scope works for org admin, forbidden for non-admin member
+    res_admin_all = await multi_client.get(
+        "/api/metrics/summary",
+        headers={"Authorization": f"Bearer {token_a}", "X-Team-ID": "all"},
+    )
+    assert res_admin_all.status_code == 200
+    assert fake_conn.queries[-1][1][1] is None
+
+    res_member_all = await multi_client.get(
+        "/api/metrics/summary",
+        headers={
+            "Authorization": f"Bearer {generate_access_token(member_a)}",
+            "X-Team-ID": "all",
+        },
+    )
+    assert res_member_all.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -343,3 +421,60 @@ async def test_all_teams_query_scoped_by_org_id(
     _, args = fake_conn.queries[-1]
     assert ORG_A in args or str(ORG_A) in [str(a) for a in args]
     assert args[1] is None
+
+
+@pytest.mark.asyncio
+async def test_all_teams_admin_cache_isolated_across_orgs(
+    multi_client: AsyncClient, multi_user_db: InMemoryUserDB, multi_app
+) -> None:
+    admin_org_a = User(
+        id=uuid.UUID("aaaaaaaa-0000-0000-0000-000000000098"),
+        email="all-a@orga.com",
+        hashed_password="hash",
+        is_active=True,
+        is_superuser=False,
+        is_verified=True,
+        role="admin",
+        org_id=ORG_A,
+        team_id=None,
+    )
+    admin_org_b = User(
+        id=uuid.UUID("bbbbbbbb-0000-0000-0000-000000000098"),
+        email="all-b@orgb.com",
+        hashed_password="hash",
+        is_active=True,
+        is_superuser=False,
+        is_verified=True,
+        role="admin",
+        org_id=ORG_B,
+        team_id=None,
+    )
+    multi_user_db.add_user(admin_org_a)
+    multi_user_db.add_user(admin_org_b)
+
+    def summary_by_org(query: str, *args):
+        org_arg = args[0] if args else None
+        count = 11 if str(org_arg) == str(ORG_A) else 99
+        return {
+            "prs_merged_today": count,
+            "avg_cycle_time_7d_hours": None,
+            "avg_ticket_cycle_time_7d_hours": None,
+            "open_prs": 0,
+            "active_tickets": 0,
+            "commits_today": 0,
+        }
+
+    multi_app.state.db_pool.conn.fetchrow_handler = summary_by_org
+    res_a = await multi_client.get(
+        "/api/metrics/summary",
+        headers={"Authorization": f"Bearer {generate_access_token(admin_org_a)}"},
+    )
+    res_b = await multi_client.get(
+        "/api/metrics/summary",
+        headers={"Authorization": f"Bearer {generate_access_token(admin_org_b)}"},
+    )
+    assert res_a.status_code == 200
+    assert res_b.status_code == 200
+    assert res_a.json()["prs_merged_today"] == 11
+    assert res_b.json()["prs_merged_today"] == 99
+    assert metrics_summary_key(ORG_A, None) != metrics_summary_key(ORG_B, None)

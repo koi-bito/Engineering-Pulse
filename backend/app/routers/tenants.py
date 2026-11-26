@@ -10,9 +10,11 @@ from app.auth.backend import current_active_user
 from app.auth.roles import require_role
 from app.db.pool import acquire_connection
 from app.db.repositories import (
+    add_team_member,
     create_team,
     fetch_teams_for_org,
     register_webhook,
+    verify_team_in_org,
 )
 from app.models.user import User
 
@@ -74,7 +76,9 @@ async def create_new_team(
         )
 
     async with acquire_connection(request.app.state.db_pool, "api") as conn, conn.transaction():
-        return await create_team(conn, user.org_id, body.name)
+        created = await create_team(conn, user.org_id, body.name)
+        await add_team_member(conn, created["id"], user.id, "admin")
+        return created
 
 
 @router.post(
@@ -96,6 +100,12 @@ async def register_team_webhook(
         )
 
     async with acquire_connection(request.app.state.db_pool, "api") as conn, conn.transaction():
+        team_belongs_to_org = await verify_team_in_org(conn, org_id, body.team_id)
+        if not team_belongs_to_org:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Team does not belong to the specified organization",
+            )
         registration = await register_webhook(
             conn,
             org_id=org_id,
@@ -103,6 +113,11 @@ async def register_team_webhook(
             source=body.source,
             secret=body.secret,
         )
+        if registration is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Webhook secret is already registered",
+            )
 
     logger.info(
         "webhook_registered",

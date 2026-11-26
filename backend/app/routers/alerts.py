@@ -33,6 +33,7 @@ class AlertConfigUpdateRequest(BaseModel):
 
 class AlertResponse(BaseModel):
     id: uuid.UUID
+    org_id: uuid.UUID | None = None
     team_id: uuid.UUID
     metric_name: str
     actual_value: float
@@ -86,13 +87,14 @@ async def get_active_alerts(
     request: Request,
     user: Annotated[User, Depends(current_active_user)],
 ) -> list[dict[str, Any]]:
-    """List active anomalies and grouped alerts scoped to the user's active team."""
+    """List active anomalies and grouped alerts scoped to the user's active team and organization."""
+    org_id = getattr(request.state, "org_id", None) or user.org_id
     team_id = getattr(request.state, "team_id", None) or user.team_id
-    if not team_id:
+    if not org_id or not team_id:
         return []
 
     async with acquire_connection(request.app.state.db_pool, "api") as conn:
-        return await fetch_active_workflow_alerts(conn, team_id=team_id)
+        return await fetch_active_workflow_alerts(conn, team_id=team_id, org_id=org_id)
 
 
 @router.get(
@@ -105,9 +107,15 @@ async def get_alert_config(
     user: Annotated[User, Depends(current_active_user)],
 ) -> dict[str, Any]:
     """Get threshold and suppression settings for a metric."""
+    org_id = getattr(request.state, "org_id", None) or user.org_id
     team_id = getattr(request.state, "team_id", None) or user.team_id
+    if not org_id or not team_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Active organization and team context required",
+        )
     async with acquire_connection(request.app.state.db_pool, "api") as conn:
-        return await get_or_create_alert_config(conn, team_id, metric_name)
+        return await get_or_create_alert_config(conn, team_id, metric_name, org_id=org_id)
 
 
 @router.post(
@@ -120,11 +128,12 @@ async def update_alert_config(
     admin_user: Annotated[User, Depends(require_role(["admin"]))],
 ) -> dict[str, Any]:
     """Admin updates threshold and suppression settings for a metric without deploying code."""
+    org_id = getattr(request.state, "org_id", None) or admin_user.org_id
     team_id = getattr(request.state, "team_id", None) or admin_user.team_id
-    if not team_id:
+    if not org_id or not team_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Admin has no active team context",
+            detail="Admin has no active org/team context",
         )
 
     async with acquire_connection(request.app.state.db_pool, "api") as conn, conn.transaction():
@@ -135,9 +144,11 @@ async def update_alert_config(
             std_multiplier=body.std_multiplier,
             min_data_points=body.min_data_points,
             suppression_window_minutes=body.suppression_window_minutes,
+            org_id=org_id,
         )
     logger.info(
         "alert_config_updated",
+        org_id=str(org_id),
         team_id=str(team_id),
         metric=body.metric_name,
         std_multiplier=body.std_multiplier,

@@ -101,9 +101,9 @@ async def test_metrics_summary_reads_redis_first_and_populates_keys(
     assert first.json()["prs_merged_today"] == 6
     assert first.json()["avg_cycle_time_7d_hours"] == 11.5
     assert len(fake_db_pool.conn.queries) == 1
-    assert await fake_redis.get(PRS_MERGED_TODAY_KEY) == "6"
-    assert await fake_redis.get(AVG_CYCLE_TIME_7D_KEY) == "11.5"
-    assert await fake_redis.get(METRICS_SUMMARY_KEY) is not None
+    assert await fake_redis.get(f"global:{PRS_MERGED_TODAY_KEY}") == "6"
+    assert await fake_redis.get(f"global:{AVG_CYCLE_TIME_7D_KEY}") == "11.5"
+    assert await fake_redis.get(f"global:{METRICS_SUMMARY_KEY}") is not None
 
     # Second request must hit Redis without querying Postgres again.
     fake_db_pool.conn.fail_next = RuntimeError("db should not be called on cache hit")

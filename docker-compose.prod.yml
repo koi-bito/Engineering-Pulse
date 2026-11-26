@@ -97,6 +97,11 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set}
+      POSTGRES_ADDR: ${POSTGRES_ADDR:?POSTGRES_ADDR must be set}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-require}
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
@@ -132,6 +137,13 @@ services:
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET must be set}
       JIRA_WEBHOOK_SECRET: ${JIRA_WEBHOOK_SECRET:?JIRA_WEBHOOK_SECRET must be set}
       WEBHOOK_RATE_LIMIT: ${WEBHOOK_RATE_LIMIT:-100/minute}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+      JWT_LIFETIME_SECONDS: ${JWT_LIFETIME_SECONDS:-900}
+      REFRESH_TOKEN_LIFETIME_SECONDS: ${REFRESH_TOKEN_LIFETIME_SECONDS:-604800}
+      AUTH_LOGIN_RATE_LIMIT: ${AUTH_LOGIN_RATE_LIMIT:-10/minute}
+      AUTH_REFRESH_RATE_LIMIT: ${AUTH_REFRESH_RATE_LIMIT:-30/minute}
+      AUTH_REGISTER_RATE_LIMIT: ${AUTH_REGISTER_RATE_LIMIT:-5/minute}
+      DRAIN_SECRET: ${DRAIN_SECRET:?DRAIN_SECRET must be set}
     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
 
   github-consumer:
@@ -150,6 +162,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-http://localhost:9200}
       ES_ENABLED: ${ES_ENABLED:-false}
+      METRICS_PORT: 8001
     entrypoint: ["/app/scripts/wait-for-migrations.sh"]
     command: ["python", "-m", "app.consumers.github_consumer"]
 
@@ -169,6 +182,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-http://localhost:9200}
       ES_ENABLED: ${ES_ENABLED:-false}
+      METRICS_PORT: 8002
     entrypoint: ["/app/scripts/wait-for-migrations.sh"]
     command: ["python", "-m", "app.consumers.jira_consumer"]
 
@@ -183,6 +197,7 @@ services:
       ENVIRONMENT: production
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      METRICS_PORT: 8003
     entrypoint: ["/app/scripts/wait-for-migrations.sh"]
     command: ["python", "-m", "app.consumers.dlq_consumer"]
 

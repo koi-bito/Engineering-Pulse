@@ -57,6 +57,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Lint frontend
+        run: npm run lint
+
       - name: Typecheck and build
         run: npm run build
 
@@ -80,7 +83,13 @@ jobs:
           GITHUB_WEBHOOK_SECRET: ci-secret
           JIRA_WEBHOOK_SECRET: ci-secret
           GRAFANA_ADMIN_PASSWORD: ci-password
+          JWT_SECRET: ci-jwt-secret-minimum-32-bytes-long!
+          DRAIN_SECRET: ci-drain-secret-token
           DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/engineering_pulse
+          POSTGRES_ADDR: localhost:5432
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: engineering_pulse
         run: docker compose -f docker-compose.prod.yml config -q
 
       - name: Build backend Docker image

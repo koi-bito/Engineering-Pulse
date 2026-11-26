@@ -84,14 +84,14 @@ resource "aws_lb_listener_rule" "block_admin_http" {
     type = "fixed-response"
     fixed_response {
       content_type = "application/json"
-      message_body = "{\"error\":\"forbidden\",\"detail\":\"Admin endpoints are not accessible via ALB\"}"
+      message_body = "{\"error\":\"forbidden\",\"detail\":\"Internal endpoints are not accessible via ALB\"}"
       status_code  = "403"
     }
   }
 
   condition {
     path_pattern {
-      values = ["/admin/*"]
+      values = ["/admin/*", "/metrics"]
     }
   }
 }
@@ -105,14 +105,14 @@ resource "aws_lb_listener_rule" "block_admin_https" {
     type = "fixed-response"
     fixed_response {
       content_type = "application/json"
-      message_body = "{\"error\":\"forbidden\",\"detail\":\"Admin endpoints are not accessible via ALB\"}"
+      message_body = "{\"error\":\"forbidden\",\"detail\":\"Internal endpoints are not accessible via ALB\"}"
       status_code  = "403"
     }
   }
 
   condition {
     path_pattern {
-      values = ["/admin/*"]
+      values = ["/admin/*", "/metrics"]
     }
   }
 }

@@ -44,17 +44,21 @@ jobs:
             # 2. Pull latest code
             git pull origin main
 
-            # 3. Run database migrations before building/starting new containers
-            docker compose -f docker-compose.prod.yml run --rm api python -m alembic upgrade head
+            # 3. Build new Docker images BEFORE running migrations so Alembic uses updated code
+            docker compose -f docker-compose.prod.yml build
 
-            # 4. Gracefully drain existing WebSocket connections
-            curl -fs -X POST http://localhost:8000/admin/drain-ws || echo "Drain skipped or server not running"
+            # 4. Run database migrations using the newly built image
+            docker compose -f docker-compose.prod.yml run --rm --no-deps api python -m alembic upgrade head
+
+            # 5. Gracefully drain existing WebSocket connections using internal DRAIN_SECRET
+            DRAIN_TOKEN=$(grep -E '^DRAIN_SECRET=' .env | cut -d= -f2- || true)
+            curl -fs -X POST -H "X-Drain-Token: $DRAIN_TOKEN" http://localhost:8000/admin/drain-ws || echo "Drain skipped or server not running"
             sleep 2
 
-            # 5. Build and restart production containers
-            docker compose -f docker-compose.prod.yml up -d --build
+            # 6. Restart production containers with newly built images
+            docker compose -f docker-compose.prod.yml up -d
 
-            # 6. Verify health within 30 seconds
+            # 7. Verify health within 30 seconds
             echo "Verifying application health..."
             HEALTHY=false
             for i in {1..6}; do

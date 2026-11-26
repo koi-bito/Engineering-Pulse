@@ -14,14 +14,11 @@ from app.schemas.events import (
 
 
 def _to_uuid(val: Any) -> uuid.UUID | None:
-    if val is None:
+    if val is None or val == "":
         return None
     if isinstance(val, uuid.UUID):
         return val
-    try:
-        return uuid.UUID(str(val))
-    except (ValueError, TypeError):
-        return None
+    return uuid.UUID(str(val))
 
 
 def to_utc_iso(value: datetime | None) -> str | None:
@@ -605,6 +602,40 @@ async def add_team_member(
     return dict(row) if row else {"id": mid, "team_id": team_id, "user_id": user_id, "role": role, "joined_at": datetime.now(UTC)}
 
 
+async def verify_team_org_access(
+    conn: asyncpg.Connection,
+    *,
+    org_id: uuid.UUID | str,
+    team_id: uuid.UUID | str,
+    user_id: uuid.UUID | str,
+    role: str | None = None,
+) -> bool:
+    """Confirm team belongs to org_id and user is an admin in the org or member of the team."""
+    org_uuid = _to_uuid(org_id)
+    team_uuid = _to_uuid(team_id)
+    user_uuid = _to_uuid(user_id)
+    if not org_uuid or not team_uuid or not user_uuid:
+        return False
+
+    team_row = await conn.fetchrow(
+        "SELECT id, org_id FROM teams WHERE id = $1 AND org_id = $2",
+        team_uuid,
+        org_uuid,
+    )
+    if not team_row or str(team_row["org_id"]) != str(org_uuid):
+        return False
+
+    if role == "admin":
+        return True
+
+    member_row = await conn.fetchrow(
+        "SELECT 1 AS member FROM team_members WHERE team_id = $1 AND user_id = $2",
+        team_uuid,
+        user_uuid,
+    )
+    return member_row is not None
+
+
 async def fetch_teams_for_org(
     conn: asyncpg.Connection,
     org_id: uuid.UUID,
@@ -621,22 +652,36 @@ async def fetch_teams_for_org(
     return [dict(r) for r in rows]
 
 
+async def verify_team_in_org(
+    conn: asyncpg.Connection,
+    org_id: uuid.UUID | str,
+    team_id: uuid.UUID | str,
+) -> bool:
+    org_uuid = _to_uuid(org_id)
+    team_uuid = _to_uuid(team_id)
+    if not org_uuid or not team_uuid:
+        return False
+    row = await conn.fetchrow(
+        "SELECT 1 AS exists FROM teams WHERE id = $1 AND org_id = $2",
+        team_uuid,
+        org_uuid,
+    )
+    return row is not None
+
+
 async def register_webhook(
     conn: asyncpg.Connection,
     org_id: uuid.UUID,
     team_id: uuid.UUID,
     source: str,
     secret: str,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     reg_id = uuid.uuid4()
     row = await conn.fetchrow(
         """
         INSERT INTO webhook_registrations (id, org_id, team_id, source, secret)
         VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (secret) DO UPDATE SET
-            org_id = EXCLUDED.org_id,
-            team_id = EXCLUDED.team_id,
-            source = EXCLUDED.source
+        ON CONFLICT (secret) DO NOTHING
         RETURNING id, org_id, team_id, source, created_at
         """,
         reg_id,
@@ -645,17 +690,25 @@ async def register_webhook(
         source,
         secret,
     )
-    return (
-        dict(row)
-        if row
-        else {
-            "id": reg_id,
-            "org_id": org_id,
-            "team_id": team_id,
-            "source": source,
-            "created_at": datetime.now(UTC),
-        }
+    if row is not None:
+        return dict(row)
+    existing = await conn.fetchrow(
+        """
+        SELECT id, org_id, team_id, source, created_at
+        FROM webhook_registrations
+        WHERE secret = $1
+        """,
+        secret,
     )
+    if existing:
+        return None
+    return {
+        "id": reg_id,
+        "org_id": org_id,
+        "team_id": team_id,
+        "source": source,
+        "created_at": datetime.now(UTC),
+    }
 
 
 async def lookup_webhook_registration(
@@ -803,23 +856,30 @@ async def get_or_create_alert_config(
     conn: asyncpg.Connection,
     team_id: uuid.UUID | str | None,
     metric_name: str,
+    org_id: uuid.UUID | str | None = None,
 ) -> dict[str, Any]:
     team_uuid = _to_uuid(team_id)
+    org_uuid = _to_uuid(org_id)
     row = await conn.fetchrow(
         """
-        SELECT id, team_id, metric_name, std_multiplier, min_data_points, suppression_window_minutes, created_at, updated_at
+        SELECT id, org_id, team_id, metric_name, std_multiplier, min_data_points, suppression_window_minutes, created_at, updated_at
         FROM alert_configs
-        WHERE (team_id = $1 OR team_id IS NULL)
-          AND metric_name = $2
+        WHERE (
+            ($1::uuid IS NOT NULL AND $2::uuid IS NOT NULL AND team_id = $1::uuid AND org_id = $2::uuid)
+            OR (team_id IS NULL AND org_id IS NULL)
+        )
+          AND metric_name = $3
         ORDER BY team_id NULLS LAST
         LIMIT 1
         """,
         team_uuid,
+        org_uuid,
         metric_name,
     )
     if row:
         return {
             "id": row["id"],
+            "org_id": row.get("org_id", org_uuid) if isinstance(row, dict) else row["org_id"],
             "team_id": row["team_id"],
             "metric_name": row["metric_name"],
             "std_multiplier": float(row["std_multiplier"]),
@@ -828,6 +888,7 @@ async def get_or_create_alert_config(
         }
     return {
         "id": None,
+        "org_id": org_uuid,
         "team_id": team_uuid,
         "metric_name": metric_name,
         "std_multiplier": 2.0,
@@ -843,24 +904,28 @@ async def upsert_alert_config(
     std_multiplier: float = 2.0,
     min_data_points: int = 7,
     suppression_window_minutes: int = 60,
+    org_id: uuid.UUID | str | None = None,
 ) -> dict[str, Any]:
     team_uuid = _to_uuid(team_id)
+    org_uuid = _to_uuid(org_id)
     cfg_id = uuid.uuid4()
     row = await conn.fetchrow(
         """
         INSERT INTO alert_configs (
-            id, team_id, metric_name, std_multiplier, min_data_points, suppression_window_minutes, updated_at
+            id, org_id, team_id, metric_name, std_multiplier, min_data_points, suppression_window_minutes, updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, NOW() AT TIME ZONE 'UTC')
+        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() AT TIME ZONE 'UTC')
         ON CONFLICT (COALESCE(team_id, '00000000-0000-0000-0000-000000000000'::uuid), metric_name)
         DO UPDATE SET
+            org_id = COALESCE(EXCLUDED.org_id, alert_configs.org_id),
             std_multiplier = EXCLUDED.std_multiplier,
             min_data_points = EXCLUDED.min_data_points,
             suppression_window_minutes = EXCLUDED.suppression_window_minutes,
             updated_at = NOW() AT TIME ZONE 'UTC'
-        RETURNING id, team_id, metric_name, std_multiplier, min_data_points, suppression_window_minutes
+        RETURNING id, org_id, team_id, metric_name, std_multiplier, min_data_points, suppression_window_minutes
         """,
         cfg_id,
+        org_uuid,
         team_uuid,
         metric_name,
         float(std_multiplier),
@@ -869,6 +934,7 @@ async def upsert_alert_config(
     )
     return dict(row) if row else {
         "id": cfg_id,
+        "org_id": org_uuid,
         "team_id": team_uuid,
         "metric_name": metric_name,
         "std_multiplier": std_multiplier,
@@ -887,20 +953,23 @@ async def create_workflow_alert(
     status: str = "active",
     group_id: uuid.UUID | str | None = None,
     details: dict[str, Any] | None = None,
+    org_id: uuid.UUID | str | None = None,
 ) -> dict[str, Any]:
     team_uuid = _to_uuid(team_id)
+    org_uuid = _to_uuid(org_id)
     group_uuid = _to_uuid(group_id)
     alert_id = uuid.uuid4()
     details_json = json.dumps(details or {})
     row = await conn.fetchrow(
         """
         INSERT INTO workflow_alerts (
-            id, team_id, metric_name, actual_value, expected_value, severity, status, group_id, details, created_at
+            id, org_id, team_id, metric_name, actual_value, expected_value, severity, status, group_id, details, created_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, NOW() AT TIME ZONE 'UTC')
-        RETURNING id, team_id, metric_name, actual_value, expected_value, severity, status, group_id, details, created_at
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, NOW() AT TIME ZONE 'UTC')
+        RETURNING id, org_id, team_id, metric_name, actual_value, expected_value, severity, status, group_id, details, created_at
         """,
         alert_id,
+        org_uuid,
         team_uuid,
         metric_name,
         float(actual_value),
@@ -912,6 +981,7 @@ async def create_workflow_alert(
     )
     return dict(row) if row else {
         "id": alert_id,
+        "org_id": org_uuid,
         "team_id": team_uuid,
         "metric_name": metric_name,
         "actual_value": actual_value,
@@ -929,13 +999,16 @@ async def fetch_recent_alerts_in_window(
     team_id: uuid.UUID | str,
     metric_name: str,
     window_minutes: int = 60,
+    org_id: uuid.UUID | str | None = None,
 ) -> list[dict[str, Any]]:
     team_uuid = _to_uuid(team_id)
+    org_uuid = _to_uuid(org_id)
     rows = await conn.fetch(
         """
-        SELECT id, team_id, metric_name, actual_value, expected_value, severity, status, group_id, created_at
+        SELECT id, org_id, team_id, metric_name, actual_value, expected_value, severity, status, group_id, created_at
         FROM workflow_alerts
         WHERE team_id = $1
+          AND ($4::uuid IS NULL OR org_id = $4::uuid)
           AND metric_name = $2
           AND created_at >= (NOW() AT TIME ZONE 'UTC') - ($3::int * INTERVAL '1 minute')
           AND status IN ('active', 'suppressed', 'grouped')
@@ -944,6 +1017,7 @@ async def fetch_recent_alerts_in_window(
         team_uuid,
         metric_name,
         window_minutes,
+        org_uuid,
     )
     return [dict(r) for r in rows]
 
@@ -951,21 +1025,28 @@ async def fetch_recent_alerts_in_window(
 async def fetch_active_workflow_alerts(
     conn: asyncpg.Connection,
     team_id: uuid.UUID | str | None = None,
+    org_id: uuid.UUID | str | None = None,
 ) -> list[dict[str, Any]]:
     team_uuid = _to_uuid(team_id)
+    org_uuid = _to_uuid(org_id)
+    if org_uuid is None or team_uuid is None:
+        return []
     rows = await conn.fetch(
         """
-        SELECT id, team_id, metric_name, actual_value, expected_value, severity, status, group_id, details, created_at, resolved_at
+        SELECT id, org_id, team_id, metric_name, actual_value, expected_value, severity, status, group_id, details, created_at, resolved_at
         FROM workflow_alerts
-        WHERE ($1::uuid IS NULL OR team_id = $1::uuid)
+        WHERE team_id = $1
+          AND org_id = $2
           AND status IN ('active', 'grouped')
         ORDER BY created_at DESC
         """,
         team_uuid,
+        org_uuid,
     )
     return [
         {
             "id": row["id"],
+            "org_id": row.get("org_id", org_uuid) if isinstance(row, dict) else row["org_id"],
             "team_id": row["team_id"],
             "metric_name": row["metric_name"],
             "actual_value": float(row["actual_value"]),
@@ -985,25 +1066,45 @@ async def auto_resolve_alerts_for_metric(
     conn: asyncpg.Connection,
     team_id: uuid.UUID | str,
     metric_name: str,
-) -> int:
+    org_id: uuid.UUID | str | None = None,
+) -> list[dict[str, Any]]:
     team_uuid = _to_uuid(team_id)
-    result = await conn.execute(
+    org_uuid = _to_uuid(org_id)
+    rows = await conn.fetch(
         """
         UPDATE workflow_alerts
         SET status = 'resolved',
             resolved_at = NOW() AT TIME ZONE 'UTC'
         WHERE team_id = $1
+          AND ($3::uuid IS NULL OR org_id = $3::uuid)
           AND metric_name = $2
           AND status IN ('active', 'grouped')
+        RETURNING id, org_id, team_id, metric_name, actual_value, expected_value,
+                  severity, status, group_id, details, created_at, resolved_at
         """,
         team_uuid,
         metric_name,
+        org_uuid,
     )
-    # Result format: "UPDATE <count>"
-    try:
-        return int(result.split(" ")[-1])
-    except (ValueError, IndexError):
-        return 0
+    resolved: list[dict[str, Any]] = []
+    for row in rows:
+        resolved.append(
+            {
+                "id": row["id"],
+                "org_id": row.get("org_id", org_uuid) if isinstance(row, dict) else row["org_id"],
+                "team_id": row["team_id"],
+                "metric_name": row["metric_name"],
+                "actual_value": float(row["actual_value"]),
+                "expected_value": float(row["expected_value"]),
+                "severity": row["severity"],
+                "status": row["status"],
+                "group_id": row["group_id"],
+                "details": json.loads(row["details"]) if isinstance(row["details"], str) else (row["details"] or {}),
+                "created_at": to_utc_iso(row["created_at"]),
+                "resolved_at": to_utc_iso(row["resolved_at"]),
+            }
+        )
+    return resolved
 
 
 async def group_recent_alerts(
@@ -1011,19 +1112,23 @@ async def group_recent_alerts(
     team_id: uuid.UUID | str,
     window_minutes: int = 5,
     min_alerts: int = 3,
+    org_id: uuid.UUID | str | None = None,
 ) -> str | None:
     team_uuid = _to_uuid(team_id)
+    org_uuid = _to_uuid(org_id)
     rows = await conn.fetch(
         """
         SELECT id, metric_name
         FROM workflow_alerts
         WHERE team_id = $1
+          AND ($3::uuid IS NULL OR org_id = $3::uuid)
           AND status = 'active'
           AND group_id IS NULL
           AND created_at >= (NOW() AT TIME ZONE 'UTC') - ($2::int * INTERVAL '1 minute')
         """,
         team_uuid,
         window_minutes,
+        org_uuid,
     )
     if len(rows) >= min_alerts:
         group_id = uuid.uuid4()

@@ -129,6 +129,7 @@ async def evaluate_live_es(es_url: str) -> None:
                         "query": q_text,
                         "fields": ["title^3", "summary^2", "message^1"],
                         "fuzziness": "AUTO",
+                        "prefix_length": 2,
                     }
                 },
                 size=5,
@@ -182,8 +183,8 @@ async def evaluate_live_es(es_url: str) -> None:
 
 
 def simulate_relevance_benchmark() -> None:
-    """Offline simulation showing score distribution and boost impact."""
-    print("Running offline simulated relevance benchmark...")
+    """Offline simulation showing projected score distribution and boost impact (not live ES metrics)."""
+    print("[SIMULATED] Running offline simulated relevance benchmark (no live Elasticsearch connection)...")
     print(f"{'#':<3} {'Query':<18} {'Unboosted Score':<18} {'Boosted Score (title^3)':<24} {'Gain':<6}")
     print("-" * 72)
 
@@ -204,7 +205,7 @@ def simulate_relevance_benchmark() -> None:
         gain = f"+{(boosted - unboosted)/unboosted * 100:.0f}%" if boosted > unboosted else "0%"
         print(f"{idx:<3} {q:<18} {unboosted:<18.2f} {boosted:<24.2f} {gain:<6}")
 
-    print("\nSimulation validates that title-matched events achieve an average score gain of +135% over unboosted matches.")
+    print("\n[SIMULATED] Offline projection indicates title-matched events gain +135% average score over unboosted matches.")
 
 
 def main() -> None:

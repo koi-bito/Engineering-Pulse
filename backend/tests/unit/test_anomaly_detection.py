@@ -32,6 +32,7 @@ class FakeAnomalyConn:
         self.snapshots: list[dict] = []
         self.recent_alerts: list[dict] = []
         self.created_alerts: list[dict] = []
+        self.resolved_alerts_to_return: list[dict] = []
         self.config = {
             "std_multiplier": 2.0,
             "min_data_points": 7,
@@ -43,7 +44,8 @@ class FakeAnomalyConn:
             return {
                 "id": uuid.uuid4(),
                 "team_id": args[0],
-                "metric_name": args[1],
+                "org_id": args[1],
+                "metric_name": args[2],
                 "std_multiplier": self.config["std_multiplier"],
                 "min_data_points": self.config["min_data_points"],
                 "suppression_window_minutes": self.config["suppression_window_minutes"],
@@ -53,14 +55,15 @@ class FakeAnomalyConn:
         if "INSERT INTO workflow_alerts" in query:
             alert = {
                 "id": args[0],
-                "team_id": args[1],
-                "metric_name": args[2],
-                "actual_value": args[3],
-                "expected_value": args[4],
-                "severity": args[5],
-                "status": args[6],
-                "group_id": args[7],
-                "details": args[8],
+                "org_id": args[1],
+                "team_id": args[2],
+                "metric_name": args[3],
+                "actual_value": args[4],
+                "expected_value": args[5],
+                "severity": args[6],
+                "status": args[7],
+                "group_id": args[8],
+                "details": args[9],
                 "created_at": datetime.now(UTC),
             }
             self.created_alerts.append(alert)
@@ -70,6 +73,8 @@ class FakeAnomalyConn:
     async def fetch(self, query: str, *args):
         if "FROM metrics_snapshots" in query:
             return self.snapshots
+        if "UPDATE workflow_alerts" in query:
+            return self.resolved_alerts_to_return
         if "FROM workflow_alerts" in query:
             return self.recent_alerts
         return []
@@ -183,3 +188,80 @@ async def test_zero_variance_baseline_does_not_false_alarm() -> None:
     alert = await evaluate_metric_anomaly(conn, TEAM_ID, "prs_merged_count")
     assert alert is None
     assert len(conn.created_alerts) == 0
+
+
+@pytest.mark.asyncio
+async def test_hourly_snapshots_within_single_day_do_not_bypass_7_day_guard() -> None:
+    conn = FakeAnomalyConn()
+    now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    # 10 hourly points all on 1 calendar day (< 7 distinct days)
+    for h in range(10):
+        conn.snapshots.append({
+            "id": uuid.uuid4(),
+            "team_id": TEAM_ID,
+            "metric_name": "avg_cycle_time",
+            "value": 4.0 if h < 9 else 40.0,
+            "recorded_at": now - timedelta(hours=9 - h),
+        })
+    alert = await evaluate_metric_anomaly(conn, TEAM_ID, "avg_cycle_time")
+    assert alert is None
+    assert len(conn.created_alerts) == 0
+
+
+@pytest.mark.asyncio
+async def test_downward_drop_triggers_alert_and_auto_resolve_notifies_pubsub() -> None:
+    conn = FakeAnomalyConn()
+    now = datetime.now(UTC)
+    for i in range(8):
+        conn.snapshots.append({
+            "id": uuid.uuid4(),
+            "team_id": TEAM_ID,
+            "metric_name": "tickets_resolved_count",
+            "value": 10.0 + (i % 2) * 0.5,
+            "recorded_at": now - timedelta(days=8 - i),
+        })
+    conn.snapshots.append({
+        "id": uuid.uuid4(),
+        "team_id": TEAM_ID,
+        "metric_name": "tickets_resolved_count",
+        "value": 1.0,
+        "recorded_at": now,
+    })
+
+    redis = FakeAsyncRedis()
+    drop_alert = await evaluate_metric_anomaly(
+        conn, TEAM_ID, "tickets_resolved_count", redis_client=redis, org_id=uuid.uuid4()
+    )
+    assert drop_alert is not None
+    assert drop_alert["status"] == "active"
+    assert json_loads_direction(drop_alert["details"]) == "drop"
+    assert len(redis.published) > 0
+
+    # Normal reading returns -> auto-resolve broadcasts resolved alert to WS pubsub
+    redis.published.clear()
+    conn.snapshots[-1]["value"] = 10.2
+    conn.resolved_alerts_to_return = [{
+        "id": uuid.uuid4(),
+        "org_id": uuid.uuid4(),
+        "team_id": TEAM_ID,
+        "metric_name": "tickets_resolved_count",
+        "actual_value": 10.2,
+        "expected_value": 10.2,
+        "severity": "warning",
+        "status": "resolved",
+        "group_id": None,
+        "details": {},
+        "created_at": now - timedelta(hours=1),
+        "resolved_at": now,
+    }]
+    res = await evaluate_metric_anomaly(
+        conn, TEAM_ID, "tickets_resolved_count", redis_client=redis, org_id=conn.resolved_alerts_to_return[0]["org_id"]
+    )
+    assert res is None
+    assert len(redis.published) == 2  # team channel + org channel
+
+
+def json_loads_direction(details: str | dict) -> str | None:
+    import json
+    parsed = json.loads(details) if isinstance(details, str) else details
+    return parsed.get("direction")

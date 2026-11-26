@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AxiosError, AxiosHeaders } from "axios";
+import {
+  AxiosError,
+  AxiosHeaders,
+  type AxiosAdapter,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from "axios";
 import {
   nextReconnectDelayMs,
   parseLiveFeedMessage,
   prependLiveEvent,
 } from "../src/hooks/useWebSocket.ts";
 import {
+  api,
   extractApiErrorMessage,
   getAuthToken,
   getWebSocketUrl,
   groupTicketsByStatus,
   setAuthToken,
+  splitHighlightSegments,
 } from "../src/lib/api.ts";
 
 test("getWebSocketUrl converts http and https base URLs", () => {
@@ -122,9 +130,104 @@ test("extractApiErrorMessage formats backend detail and retry_after", () => {
   assert.equal(extractApiErrorMessage(err), "100 req/min exceeded (retry after 42s)");
 });
 
-test("setAuthToken and getAuthToken manage session token in memory", () => {
-  setAuthToken("test-jwt-token-123");
-  assert.equal(getAuthToken(), "test-jwt-token-123");
-  setAuthToken(null);
-  assert.equal(getAuthToken(), null);
+test("setAuthToken and getAuthToken manage session token in memory only", () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  let storageCalled = false;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: () => {
+        storageCalled = true;
+        return "leaked";
+      },
+      setItem: () => {
+        storageCalled = true;
+      },
+      removeItem: () => {
+        storageCalled = true;
+      },
+    },
+  };
+  try {
+    setAuthToken("test-jwt-token-123");
+    assert.equal(getAuthToken(), "test-jwt-token-123");
+    setAuthToken(null);
+    assert.equal(getAuthToken(), null);
+    assert.equal(storageCalled, false);
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test("splitHighlightSegments decodes HTML entities safely without XSS execution", () => {
+  const rawEsHighlight =
+    "&lt;img src=x onerror=alert(1)&gt; A &amp; B &lt;mark&gt;fake&lt;/mark&gt; <mark>auth</mark>";
+  const segments = splitHighlightSegments(rawEsHighlight);
+  assert.deepEqual(segments, [
+    { text: "<img src=x onerror=alert(1)> A & B <mark>fake</mark> ", highlighted: false },
+    { text: "auth", highlighted: true },
+  ]);
+});
+
+test("concurrent 401 responses share a single /auth/jwt/refresh call", async () => {
+  const prevAdapter = api.defaults.adapter;
+  setAuthToken("expired-token");
+  let refreshCalls = 0;
+
+  const mockAdapter: AxiosAdapter = async (
+    config: InternalAxiosRequestConfig,
+  ): Promise<AxiosResponse> => {
+    if (config.url === "/auth/jwt/refresh") {
+      refreshCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {
+        status: 200,
+        statusText: "OK",
+        headers: new AxiosHeaders(),
+        config,
+        data: { access_token: "fresh-token", token_type: "bearer" },
+      };
+    }
+
+    if (config.headers.get("Authorization") !== "Bearer fresh-token") {
+      throw new AxiosError(
+        "Unauthorized",
+        "ERR_BAD_REQUEST",
+        config,
+        undefined,
+        {
+          status: 401,
+          statusText: "Unauthorized",
+          headers: new AxiosHeaders(),
+          config,
+          data: { detail: "Access token expired" },
+        },
+      );
+    }
+
+    return {
+      status: 200,
+      statusText: "OK",
+      headers: new AxiosHeaders(),
+      config,
+      data: { ok: true, url: config.url },
+    };
+  };
+
+  api.defaults.adapter = mockAdapter;
+  try {
+    const results = await Promise.all([
+      api.get("/api/metrics/summary"),
+      api.get("/api/metrics/prs"),
+      api.get("/api/sprint/active"),
+    ]);
+    assert.equal(refreshCalls, 1);
+    assert.equal(getAuthToken(), "fresh-token");
+    assert.deepEqual(
+      results.map((r) => (r.data as { url: string }).url),
+      ["/api/metrics/summary", "/api/metrics/prs", "/api/sprint/active"],
+    );
+  } finally {
+    api.defaults.adapter = prevAdapter;
+    setAuthToken(null);
+  }
 });

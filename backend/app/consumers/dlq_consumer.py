@@ -14,6 +14,7 @@ from app.consumers.base import (
 )
 from app.db.pool import acquire_connection, create_pg_pool
 from app.db.repositories import insert_failed_event
+from app.services.metrics import start_consumer_metrics_server
 
 logger = structlog.get_logger(__name__)
 
@@ -51,6 +52,7 @@ async def process_dlq_message(
 
 async def run() -> None:
     settings = get_settings()
+    start_consumer_metrics_server(8003)
     db_pool = await create_pg_pool(
         settings.DATABASE_URL, service="dlq-consumer", min_size=1, max_size=2
     )

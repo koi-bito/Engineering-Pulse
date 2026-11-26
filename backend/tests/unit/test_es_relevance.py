@@ -77,8 +77,9 @@ async def test_search_es_constructs_boosted_query_and_fuzziness() -> None:
     assert multi_match["fuzziness"] == "AUTO"
     assert multi_match["prefix_length"] == 2
 
-    # Highlight config
+    # Highlight config must enable HTML escaping before wrapping matches in <mark>.
     hl = call["highlight"]
+    assert hl["encoder"] == "html"
     assert "title" in hl["fields"]
     assert "summary" in hl["fields"]
     assert "message" in hl["fields"]

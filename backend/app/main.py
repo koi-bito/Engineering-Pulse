@@ -19,6 +19,7 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from slowapi.errors import RateLimitExceeded
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.auth.backend import configure_auth_settings
 from app.auth.middleware import JWTAuthMiddleware
 from app.config import Settings, get_settings
 from app.db.pool import create_pg_pool
@@ -148,13 +149,14 @@ def create_app(
 ) -> FastAPI:
     cfg = settings or get_settings()
     _configure_logging(cfg.ENVIRONMENT)
+    configure_auth_settings(cfg)
 
     configure_webhook_limiter(
         webhook_limiter,
         storage_uri=rate_limit_storage_uri or cfg.REDIS_URL,
         rate_limit=cfg.WEBHOOK_RATE_LIMIT,
     )
-    configure_auth_limiter(rate_limit_storage_uri or cfg.REDIS_URL)
+    configure_auth_limiter(rate_limit_storage_uri or cfg.REDIS_URL, settings=cfg)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -200,17 +202,21 @@ def create_app(
 
                 from app.services.anomaly_detector import run_snapshot_and_anomaly_cycle
 
+                async def _scheduled_anomaly_job() -> None:
+                    await run_snapshot_and_anomaly_cycle(
+                        application.state.db_pool,
+                        getattr(application.state, "redis", None),
+                    )
+
                 scheduler = AsyncIOScheduler()
                 scheduler.add_job(
-                    lambda: asyncio.create_task(
-                        run_snapshot_and_anomaly_cycle(
-                            application.state.db_pool,
-                            getattr(application.state, "redis", None),
-                        )
-                    ),
+                    _scheduled_anomaly_job,
                     "interval",
                     hours=1,
                     id="anomaly_hourly_job",
+                    next_run_time=datetime.now(UTC),
+                    max_instances=1,
+                    coalesce=True,
                 )
                 scheduler.start()
                 application.state.scheduler = scheduler
@@ -243,6 +249,7 @@ def create_app(
 
     _register_exception_handlers(app)
 
+    app.add_middleware(JWTAuthMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins,
@@ -250,7 +257,6 @@ def create_app(
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Team-ID"],
     )
-    app.add_middleware(JWTAuthMiddleware)
 
     app.include_router(auth_router)
     app.include_router(webhooks_router)

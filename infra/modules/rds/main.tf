@@ -30,8 +30,9 @@ resource "aws_db_instance" "this" {
 }
 
 # Populated out-of-band via `aws secretsmanager put-secret-value` (never stored in Terraform state).
+# Expected JSON keys: github_webhook_secret, jira_webhook_secret, grafana_admin_password, jwt_secret, drain_secret.
 resource "aws_secretsmanager_secret" "app" {
   name        = "${var.project_name}/app-secrets"
-  description = "Runtime webhook and Grafana secrets for Engineering Pulse"
+  description = "Runtime webhook, JWT, drain, and Grafana secrets for Engineering Pulse"
 }
 

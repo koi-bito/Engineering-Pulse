@@ -17,7 +17,7 @@ from app.auth.manager import UserManager, get_user_manager
 from app.config import Settings
 from app.main import create_app
 from app.models.user import User
-from app.services.pubsub import LIVE_FEED_CHANNEL
+from app.services.pubsub import live_feed_channel
 from tests.conftest import FakeAsyncRedis, FakeKafkaProducer, FakeQueryPool, FakeS3Archive
 
 
@@ -68,6 +68,10 @@ class FakeTestUserManager(UserManager):
         )
         self._db.add_user(user)
         return user
+
+    async def delete(self, user: User, request: Any = None) -> None:
+        self._db.users.pop(user.id, None)
+        self._db.emails.pop(user.email.lower(), None)
 
 
 @pytest.fixture
@@ -161,6 +165,26 @@ async def test_refresh_token_issues_new_access_token_and_rotates_cookie(
     assert "access_token" in data
     new_cookie = refresh_res.cookies.get(REFRESH_COOKIE_NAME)
     assert new_cookie is not None
+    assert new_cookie != refresh_cookie
+
+    # Reusing the rotated old refresh token must fail with 401
+    replay_res = await auth_client.post(
+        "/auth/jwt/refresh",
+        cookies={REFRESH_COOKIE_NAME: refresh_cookie},
+    )
+    assert replay_res.status_code == 401
+
+    # Logout revokes the new refresh token so it can no longer mint access tokens
+    logout_res = await auth_client.post(
+        "/auth/jwt/logout",
+        cookies={REFRESH_COOKIE_NAME: new_cookie},
+    )
+    assert logout_res.status_code == 200
+    after_logout = await auth_client.post(
+        "/auth/jwt/refresh",
+        cookies={REFRESH_COOKIE_NAME: new_cookie},
+    )
+    assert after_logout.status_code == 401
 
 
 async def test_refresh_token_missing_or_invalid_returns_401(auth_client: AsyncClient) -> None:
@@ -236,6 +260,23 @@ async def test_register_creates_org_team_and_admin_user(auth_client: AsyncClient
     assert user["team_id"] is not None
 
 
+async def test_register_rolls_back_user_when_org_creation_fails(
+    auth_app, auth_client: AsyncClient, user_db: InMemoryUserDB
+) -> None:
+    auth_app.state.db_pool.conn.fail_next = RuntimeError("simulated org insert failure")
+    with pytest.raises(RuntimeError, match="simulated org insert failure"):
+        await auth_client.post(
+            "/api/auth/register",
+            json={
+                "email": "orphan@newstartup.io",
+                "password": "strongPassword123!",
+                "org_name": "Broken Corp",
+                "team_name": "Core",
+            },
+        )
+    assert "orphan@newstartup.io" not in user_db.emails
+
+
 async def test_role_check_dependency_admin_vs_member(
     auth_app, auth_client: AsyncClient, user_db: InMemoryUserDB
 ) -> None:
@@ -274,21 +315,24 @@ def test_ws_feed_requires_auth_token_in_first_message(auth_app, user_db: InMemor
             assert exc_info.value.code == 4401
 
         # 2. Valid auth frame connects and streams
+        expected_channel = live_feed_channel(str(user.org_id), str(user.team_id))
         with client.websocket_connect("/ws/feed") as ws:
             ws.send_json({"type": "auth", "token": valid_token})
             for _ in range(50):
-                if auth_app.state.redis.subscribers.get(LIVE_FEED_CHANNEL):
+                if auth_app.state.redis.subscribers.get(expected_channel):
                     break
                 import time
                 time.sleep(0.02)
 
             auth_app.state.redis.publish_sync(
-                LIVE_FEED_CHANNEL,
+                expected_channel,
                 json.dumps(
                     {
                         "type": "event",
                         "source": "github",
                         "event_type": "pull_request",
+                        "org_id": str(user.org_id),
+                        "team_id": str(user.team_id),
                         "summary": "PR #1 merged",
                         "timestamp": "2026-11-16T12:00:00Z",
                     }

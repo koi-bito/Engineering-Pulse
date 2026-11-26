@@ -117,10 +117,16 @@ async def _resolve_github_secret_and_tenant(
     header_org = request.headers.get("X-Org-ID") or request.query_params.get("org_id")
     header_team = request.headers.get("X-Team-ID") or request.query_params.get("team_id")
 
+    if settings.ENVIRONMENT == "production" and (header_org or header_team):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tenant override headers/params are not allowed on webhooks in production",
+        )
+
     if db_pool and signature_header and signature_header.startswith("sha256="):
         try:
             async with acquire_connection(db_pool, "webhooks") as conn:
-                # O(1) fast-path when team is provided via header or query param
+                # O(1) fast-path when team is provided via header or query param in local/dev
                 if header_team:
                     reg = await lookup_webhook_registration_by_team(conn, "github", header_team)
                     if reg:
@@ -132,7 +138,7 @@ async def _resolve_github_secret_and_tenant(
                         if hmac.compare_digest(expected, signature_header):
                             return secret, str(reg["org_id"]), str(reg["team_id"])
 
-                # Fallback linear scan if team_id was not provided or secret did not match
+                # Fallback linear scan across registered secrets
                 registrations = await fetch_all_webhook_registrations(conn, "github")
                 for reg in registrations:
                     secret = reg["secret"]
@@ -145,7 +151,10 @@ async def _resolve_github_secret_and_tenant(
         except Exception as exc:  # noqa: BLE001
             logger.debug("github_webhook_reg_lookup_failed", error=str(exc))
 
-    return settings.GITHUB_WEBHOOK_SECRET, header_org, header_team
+    # Allow header-based tenant attribution only in ENVIRONMENT=local (e.g. seed.py).
+    if settings.ENVIRONMENT == "local":
+        return settings.GITHUB_WEBHOOK_SECRET, header_org, header_team
+    return settings.GITHUB_WEBHOOK_SECRET, None, None
 
 
 async def _resolve_jira_secret_and_tenant(
@@ -158,6 +167,12 @@ async def _resolve_jira_secret_and_tenant(
     header_org = request.headers.get("X-Org-ID") or request.query_params.get("org_id")
     header_team = request.headers.get("X-Team-ID") or request.query_params.get("team_id")
 
+    if settings.ENVIRONMENT == "production" and (header_org or header_team):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tenant override headers/params are not allowed on webhooks in production",
+        )
+
     if db_pool and token_header:
         try:
             async with acquire_connection(db_pool, "webhooks") as conn:
@@ -167,7 +182,9 @@ async def _resolve_jira_secret_and_tenant(
         except Exception as exc:  # noqa: BLE001
             logger.debug("jira_webhook_reg_lookup_failed", error=str(exc))
 
-    return settings.JIRA_WEBHOOK_SECRET, header_org, header_team
+    if settings.ENVIRONMENT == "local":
+        return settings.JIRA_WEBHOOK_SECRET, header_org, header_team
+    return settings.JIRA_WEBHOOK_SECRET, None, None
 
 
 async def _ingest_event(

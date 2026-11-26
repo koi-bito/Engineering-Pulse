@@ -14,6 +14,8 @@ from tests.conftest import FakeAsyncRedis, FakeKafkaProducer, FakeQueryPool, Fak
 
 TEAM_A = uuid.UUID("11111111-1111-4000-8000-000000000011")
 ORG_A = uuid.UUID("11111111-1111-4000-8000-000000000001")
+TEAM_B = uuid.UUID("22222222-2222-4000-8000-000000000021")
+ORG_B = uuid.UUID("22222222-2222-4000-8000-000000000002")
 
 
 class InMemoryUserDB:
@@ -166,6 +168,38 @@ async def test_alerts_active_for_authenticated_team(
     assert data[0]["metric_name"] == "avg_cycle_time"
     assert data[0]["severity"] == "critical"
     assert data[0]["actual_value"] == 24.5
+    _, query_args = alert_app.state.db_pool.conn.queries[-1]
+    assert query_args == (TEAM_A, ORG_A)
+
+
+@pytest.mark.asyncio
+async def test_cross_org_and_malformed_x_team_id_rejected(
+    alert_client: AsyncClient, alert_user_db: InMemoryUserDB, alert_app
+) -> None:
+    member_a = alert_user_db.users[uuid.UUID("aaaaaaaa-0000-0000-0000-000000000002")]
+    token_a = generate_access_token(member_a)
+
+    # Mock teams table so TEAM_A belongs to ORG_A and TEAM_B belongs to ORG_B.
+    def team_lookup(query: str, *args):
+        if "FROM teams" in query and len(args) >= 2 and args[0] == TEAM_A and args[1] == ORG_A:
+            return {"id": TEAM_A, "org_id": ORG_A}
+        return None
+
+    alert_app.state.db_pool.conn.fetchrow_handler = team_lookup
+
+    bad_uuid = await alert_client.get(
+        "/api/alerts/active",
+        headers={"Authorization": f"Bearer {token_a}", "X-Team-ID": "not-a-uuid"},
+    )
+    assert bad_uuid.status_code == 400
+    assert bad_uuid.json()["error"] == "bad_request"
+
+    cross_org = await alert_client.get(
+        "/api/alerts/active",
+        headers={"Authorization": f"Bearer {token_a}", "X-Team-ID": str(TEAM_B)},
+    )
+    assert cross_org.status_code == 403
+    assert cross_org.json()["error"] == "forbidden"
 
 
 @pytest.mark.asyncio

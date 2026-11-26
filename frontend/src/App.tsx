@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertBanner } from "./components/AlertBanner.tsx";
 import { AlertsPanel } from "./components/AlertsPanel.tsx";
@@ -15,11 +15,14 @@ import {
   fetchTeams,
   getActiveTeamId,
   getAuthToken,
+  getAuthUserEmail,
+  getAuthUserRole,
   loginUser,
   logoutUser,
   refreshAuthToken,
   setActiveTeamId,
   setAuthToken,
+  type WorkflowAlert,
 } from "./lib/api.ts";
 import "./App.css";
 
@@ -41,22 +44,63 @@ export function App() {
   const queryClient = useQueryClient();
   const [activeTeam, setActiveTeam] = useState<string | null>(() => getActiveTeamId());
   const [token, setToken] = useState<string | null>(() => getAuthToken());
-  const [userEmail, setUserEmail] = useState<string | null>(() => {
-    return typeof window !== "undefined" ? localStorage.getItem("ep_user_email") : null;
-  });
+  const [userEmail, setUserEmail] = useState<string | null>(() => getAuthUserEmail());
+  const [userRole, setUserRole] = useState<string | null>(() => getAuthUserRole());
+  const [authBootstrapping, setAuthBootstrapping] = useState<boolean>(() => !getAuthToken());
 
-  const [loginEmail, setLoginEmail] = useState("demo@pulse.io");
-  const [loginPassword, setLoginPassword] = useState("demoPassword123!");
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Restore in-memory access token on page reload using httpOnly refresh cookie.
+  useEffect(() => {
+    if (getAuthToken()) {
+      setAuthBootstrapping(false);
+      return;
+    }
+    let active = true;
+    refreshAuthToken()
+      .then((fresh) => {
+        if (!active) return;
+        if (fresh) {
+          setToken(fresh);
+          setUserEmail(getAuthUserEmail());
+          setUserRole(getAuthUserRole());
+        }
+      })
+      .finally(() => {
+        if (active) setAuthBootstrapping(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const { status: wsStatus, events } = useWebSocket({
     enabled: Boolean(token),
     token,
+    teamId: activeTeam,
     refreshToken: refreshAuthToken,
     onAuthExpired: () => {
       setAuthToken(null);
       setToken(null);
+      setUserEmail(null);
+      setUserRole(null);
+    },
+    onAlert: (incoming) => {
+      const alertObj = incoming.data.alert as WorkflowAlert | undefined;
+      if (!alertObj || !alertObj.id) {
+        queryClient.invalidateQueries({ queryKey: ["alerts", activeTeam] });
+        return;
+      }
+      queryClient.setQueryData<WorkflowAlert[]>(["alerts", activeTeam], (prev = []) => {
+        if (alertObj.status === "resolved") {
+          return prev.filter((item) => item.id !== alertObj.id);
+        }
+        const withoutDup = prev.filter((item) => item.id !== alertObj.id);
+        return [alertObj, ...withoutDup];
+      });
     },
   });
 
@@ -95,7 +139,7 @@ export function App() {
     queryClient.invalidateQueries();
   };
 
-  const handleLogin = async (e?: React.FormEvent, customEmail?: string, customPassword?: string) => {
+  const handleLogin = async (e?: FormEvent, customEmail?: string, customPassword?: string) => {
     if (e) e.preventDefault();
     setLoginError(null);
     setIsSubmitting(true);
@@ -104,11 +148,8 @@ export function App() {
     try {
       const res = await loginUser(emailToUse, passwordToUse);
       setToken(res.access_token);
-      const email = res.user?.email || emailToUse;
-      setUserEmail(email);
-      if (typeof window !== "undefined") {
-        localStorage.setItem("ep_user_email", email);
-      }
+      setUserEmail(res.user?.email || emailToUse);
+      setUserRole(res.user?.role || getAuthUserRole());
       queryClient.invalidateQueries();
     } catch (err) {
       setLoginError(extractApiErrorMessage(err));
@@ -121,11 +162,11 @@ export function App() {
     await logoutUser();
     setToken(null);
     setUserEmail(null);
-    if (typeof window !== "undefined") {
-      localStorage.removeItem("ep_user_email");
-    }
+    setUserRole(null);
     queryClient.clear();
   };
+
+  const showDemoLogin = import.meta.env.VITE_SHOW_DEMO_LOGIN === "true";
 
   const apiHealthy = healthQuery.isPending
     ? null
@@ -140,13 +181,20 @@ export function App() {
         teams={teamsQuery.data ?? []}
         activeTeamId={activeTeam}
         onSelectTeam={handleSelectTeam}
+        isAdmin={userRole === "admin"}
         activeAlertsCount={alerts.length}
         onToggleAlerts={() => setAlertsOpen((prev) => !prev)}
         userEmail={userEmail}
         onLogout={token ? handleLogout : undefined}
       />
 
-      {!token ? (
+      {authBootstrapping ? (
+        <div className="ep-login-container">
+          <div className="ep-login-card">
+            <p className="ep-muted">Restoring session...</p>
+          </div>
+        </div>
+      ) : !token ? (
         <div className="ep-login-container">
           <div className="ep-login-card">
             <div className="ep-login-header">
@@ -180,14 +228,16 @@ export function App() {
               <button type="submit" className="ep-btn ep-btn-primary" disabled={isSubmitting}>
                 {isSubmitting ? "Signing in..." : "Sign In"}
               </button>
-              <button
-                type="button"
-                className="ep-btn ep-btn-secondary"
-                disabled={isSubmitting}
-                onClick={() => handleLogin(undefined, "demo@pulse.io", "demoPassword123!")}
-              >
-                Quick Demo Login (demo@pulse.io)
-              </button>
+              {showDemoLogin && (
+                <button
+                  type="button"
+                  className="ep-btn ep-btn-secondary"
+                  disabled={isSubmitting}
+                  onClick={() => handleLogin(undefined, "demo@pulse.io", "demoPassword123!")}
+                >
+                  Quick Demo Login (demo@pulse.io)
+                </button>
+              )}
             </form>
           </div>
         </div>

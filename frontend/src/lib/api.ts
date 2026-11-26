@@ -100,23 +100,68 @@ export interface WorkflowAlert {
 
 let activeTeamId: string | null = null;
 let authToken: string | null = null;
+let authUserEmail: string | null = null;
+let authUserRole: string | null = null;
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
-  if (typeof window !== "undefined") {
-    if (token) {
-      localStorage.setItem("ep_auth_token", token);
-    } else {
-      localStorage.removeItem("ep_auth_token");
-    }
-  }
 }
 
 export function getAuthToken(): string | null {
-  if (authToken === null && typeof window !== "undefined") {
-    authToken = localStorage.getItem("ep_auth_token");
-  }
   return authToken;
+}
+
+export function setAuthUserEmail(email: string | null): void {
+  authUserEmail = email;
+}
+
+export function getAuthUserEmail(): string | null {
+  return authUserEmail;
+}
+
+export function setAuthUserRole(role: string | null): void {
+  authUserRole = role;
+}
+
+export function getAuthUserRole(): string | null {
+  return authUserRole;
+}
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+};
+
+export function decodeHtmlEntities(input: string): string {
+  return input.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (full, entity: string) => {
+    if (entity.startsWith("#x") || entity.startsWith("#X")) {
+      const code = Number.parseInt(entity.slice(2), 16);
+      return Number.isNaN(code) ? full : String.fromCodePoint(code);
+    }
+    if (entity.startsWith("#")) {
+      const code = Number.parseInt(entity.slice(1), 10);
+      return Number.isNaN(code) ? full : String.fromCodePoint(code);
+    }
+    return NAMED_HTML_ENTITIES[entity] ?? full;
+  });
+}
+
+export function splitHighlightSegments(
+  html: string,
+): { text: string; highlighted: boolean }[] {
+  return html
+    .split(/(<mark>.*?<\/mark>)/g)
+    .filter((part) => part.length > 0)
+    .map((part) => {
+      if (part.startsWith("<mark>") && part.endsWith("</mark>")) {
+        return { text: decodeHtmlEntities(part.slice(6, -7)), highlighted: true };
+      }
+      return { text: decodeHtmlEntities(part), highlighted: false };
+    });
 }
 
 export function setActiveTeamId(teamId: string | null): void {
@@ -182,31 +227,30 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-let isRefreshing = false;
+let refreshPromise: Promise<string | null> | null = null;
 
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError<ApiErrorBody>) => {
-    const originalRequest = error.config;
+    const originalRequest = error.config as (typeof error.config & { _retry?: boolean }) | undefined;
     if (
       error.response?.status === 401 &&
       originalRequest &&
-      !(originalRequest as unknown as { _retry?: boolean })._retry &&
+      !originalRequest._retry &&
       !originalRequest.url?.includes("/auth/jwt/")
     ) {
-      if (!isRefreshing) {
-        isRefreshing = true;
-        (originalRequest as unknown as { _retry: boolean })._retry = true;
-        try {
-          const newToken = await refreshAuthToken();
-          isRefreshing = false;
-          if (newToken) {
-            originalRequest.headers.set("Authorization", `Bearer ${newToken}`);
-            return api(originalRequest);
-          }
-        } catch {
-          isRefreshing = false;
+      originalRequest._retry = true;
+      refreshPromise ??= refreshAuthToken().finally(() => {
+        refreshPromise = null;
+      });
+      try {
+        const newToken = await refreshPromise;
+        if (newToken) {
+          originalRequest.headers.set("Authorization", `Bearer ${newToken}`);
+          return api(originalRequest);
         }
+      } catch {
+        // Fall through to normal error extraction below.
       }
     }
     error.message = extractApiErrorMessage(error);
@@ -234,6 +278,8 @@ export async function loginUser(email: string, password: string): Promise<LoginU
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
   });
   setAuthToken(data.access_token);
+  setAuthUserEmail(data.user?.email ?? email);
+  setAuthUserRole(data.user?.role ?? null);
   return data;
 }
 
@@ -241,9 +287,17 @@ export async function refreshAuthToken(): Promise<string | null> {
   try {
     const { data } = await api.post<LoginUserResponse>("/auth/jwt/refresh");
     setAuthToken(data.access_token);
+    if (data.user?.email) {
+      setAuthUserEmail(data.user.email);
+    }
+    if (data.user?.role) {
+      setAuthUserRole(data.user.role);
+    }
     return data.access_token;
   } catch {
     setAuthToken(null);
+    setAuthUserEmail(null);
+    setAuthUserRole(null);
     return null;
   }
 }
@@ -255,6 +309,8 @@ export async function logoutUser(): Promise<void> {
     // ignore
   } finally {
     setAuthToken(null);
+    setAuthUserEmail(null);
+    setAuthUserRole(null);
   }
 }
 

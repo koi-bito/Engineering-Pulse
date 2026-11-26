@@ -1,13 +1,16 @@
 import asyncio
 import contextlib
 import json
+import uuid
 from typing import Any
 
 import structlog
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.auth.backend import decode_auth_token
-from app.services.pubsub import LIVE_FEED_CHANNEL, team_alerts_channel
+from app.db.pool import acquire_connection
+from app.db.repositories import verify_team_org_access
+from app.services.pubsub import live_feed_channel, team_alerts_channel
 
 logger = structlog.get_logger(__name__)
 
@@ -47,15 +50,16 @@ async def _forward_pubsub(websocket: WebSocket, pubsub: Any) -> None:
         if not isinstance(raw_data, str):
             continue
 
-        # Enforce tenant isolation: drop messages belonging to other orgs or teams
+        # Defense-in-depth tenant isolation: drop mismatched or unattributed org/team messages.
         try:
             parsed = json.loads(raw_data)
             if isinstance(parsed, dict):
-                evt_org = parsed.get("org_id") or parsed.get("data", {}).get("org_id")
-                evt_team = parsed.get("team_id") or parsed.get("data", {}).get("team_id")
-                if user_org_id and evt_org and str(evt_org) != str(user_org_id):
+                data_obj = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+                evt_org = parsed.get("org_id") or data_obj.get("org_id")
+                evt_team = parsed.get("team_id") or data_obj.get("team_id")
+                if user_org_id and (not evt_org or str(evt_org) != str(user_org_id)):
                     continue
-                if user_team_id and evt_team and str(evt_team) != str(user_team_id):
+                if user_team_id and (not evt_team or str(evt_team) != str(user_team_id)):
                     continue
         except (json.JSONDecodeError, TypeError):
             pass
@@ -92,18 +96,51 @@ async def websocket_feed(websocket: WebSocket) -> None:
             return
 
         token = str(auth_payload["token"])
-        claims = decode_auth_token(token)
+        app_settings = getattr(websocket.app.state, "settings", None)
+        claims = decode_auth_token(token, settings=app_settings)
     except (TimeoutError, Exception) as exc:  # noqa: BLE001
         logger.warning("ws_auth_failed", error=str(exc))
         with contextlib.suppress(Exception):
             await websocket.close(code=4401, reason="Unauthorized")
         return
 
-    # User authenticated
-    websocket.state.user_id = claims.get("sub")
-    websocket.state.org_id = claims.get("org_id")
-    websocket.state.team_id = claims.get("team_id")
-    websocket.state.role = claims.get("role")
+    # User authenticated; optionally resolve requested team_id switch inside auth frame.
+    user_id = claims.get("sub")
+    org_id = claims.get("org_id")
+    role = claims.get("role")
+    active_team_id = claims.get("team_id")
+
+    if "team_id" in auth_payload:
+        req_team = auth_payload.get("team_id")
+        if req_team in (None, "", "all"):
+            if role == "admin" or active_team_id is None:
+                active_team_id = None
+            else:
+                await websocket.close(code=4401, reason="Team access denied")
+                return
+        else:
+            try:
+                parsed_team = uuid.UUID(str(req_team).strip())
+            except ValueError:
+                await websocket.close(code=4401, reason="Invalid team_id")
+                return
+            db_pool = getattr(websocket.app.state, "db_pool", None)
+            if not org_id or not db_pool:
+                await websocket.close(code=4401, reason="Team access denied")
+                return
+            async with acquire_connection(db_pool, "ws") as conn:
+                allowed = await verify_team_org_access(
+                    conn, org_id=org_id, team_id=parsed_team, user_id=user_id, role=role
+                )
+            if not allowed:
+                await websocket.close(code=4401, reason="Team access denied")
+                return
+            active_team_id = str(parsed_team)
+
+    websocket.state.user_id = user_id
+    websocket.state.org_id = org_id
+    websocket.state.team_id = active_team_id
+    websocket.state.role = role
 
     connections: set[WebSocket] | None = getattr(websocket.app.state, "ws_connections", None)
     if connections is not None:
@@ -111,10 +148,10 @@ async def websocket_feed(websocket: WebSocket) -> None:
 
     redis_client = websocket.app.state.redis
     pubsub = redis_client.pubsub()
-    channels = [LIVE_FEED_CHANNEL]
-    if websocket.state.team_id:
-        channels.append(f"{LIVE_FEED_CHANNEL}:{websocket.state.team_id}")
-        channels.append(team_alerts_channel(websocket.state.team_id))
+    channels = [
+        live_feed_channel(org_id=org_id, team_id=active_team_id),
+        team_alerts_channel(team_id=active_team_id, org_id=org_id),
+    ]
     await pubsub.subscribe(*channels)
     logger.info(
         "ws_client_connected",

@@ -166,7 +166,7 @@ Measured locally using headless Locust ([`backend/locustfile.py`](backend/locust
 - [Architecture Deep Dive](ARCHITECTURE.md) — Full data flow narrative, technology justifications, 10x scale design, and trade-offs.
 - [Testing Strategy](TESTING.md) — Unit tests, integration tests, mock boundaries, and what is intentionally omitted.
 - [Operations Runbook](RUNBOOK.md) — AWS provisioning, remote state bootstrap, backup restoration drills, and rollback procedures.
-- [Architectural Decisions (ADRs)](DECISIONS.md) — 24 documented Architectural Decision Records (`ADR-001` through `ADR-024`).
+- [Architectural Decisions (ADRs)](DECISIONS.md) — 42 documented Architectural Decision Records (`ADR-001` through `ADR-042`).
 - [AI Build Log](AI_BUILD_LOG.md) — Engineering log of problems solved, AI interactions, and verified code patterns.
 - [Performance Benchmarks](PERFORMANCE.md) — Load testing methodology and performance logs.
 - [Contributing Guidelines](CONTRIBUTING.md) — How to add event types, metrics, and manage database migrations safely.

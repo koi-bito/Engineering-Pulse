@@ -541,3 +541,104 @@
 
 
 
+
+---
+
+## ADR-036 — Strict `X-Team-ID` Validation and Composite Org/Team Query Scoping
+
+**Date:** 2026-11-26
+**Status:** Accepted
+
+**Context:** Accepting `X-Team-ID` directly in `JWTAuthMiddleware` without verifying org ownership allowed cross-tenant data access, and coercing invalid UUID headers to `None` inside repository helpers could drop team filters (`WHERE ($1::uuid IS NULL OR team_id = $1)`).
+
+**Decision:** Reject malformed `X-Team-ID` headers with HTTP `400`, permit `"X-Team-ID: all"` exclusively for authenticated `admin` users with an `org_id` (clearing team filter while preserving `org_id`), verify team membership and org ownership in Postgres before accepting specific team overrides (returning `403` otherwise), and enforce composite `(team_id, org_id)` predicates across all alert repositories backed by `org_id` foreign keys on `alert_configs` and `workflow_alerts`. Also register `JWTAuthMiddleware` before `CORSMiddleware` so `400`/`403` error responses still carry CORS headers.
+
+**Reasons:**
+- Prevents IDOR/cross-org leakage even if an endpoint omits redundant checks.
+- Fails closed on malformed input instead of silently widening queries.
+
+---
+
+## ADR-037 — Fail-Fast on Default Secrets in Production
+
+**Date:** 2026-11-26
+**Status:** Accepted
+
+**Context:** Binding settings at module import time (`_settings = get_settings()`) and shipping default fallback values for `JWT_SECRET` without environment guards risked running production containers with publicly known signing keys.
+
+**Decision:** Introduce explicit default sentinels (`DEFAULT_JWT_SECRET`, `DEFAULT_DRAIN_SECRET`) validated via a Pydantic `@model_validator(mode="after")` that raises `ValueError` at startup whenever `ENVIRONMENT == "production"` uses default or undersized secrets, inject both secrets via AWS Secrets Manager and EC2 `user_data.sh.tftpl`, and read settings dynamically from `request.app.state.settings` or auth helper configuration hooks rather than module globals.
+
+**Reasons:**
+- Prevents silent startup with forgeable JWT or admin drain credentials.
+- Makes runtime test configuration deterministic without module reloads.
+
+---
+
+## ADR-038 — In-Memory Token Storage and Zero-`innerHTML` Highlight Rendering
+
+**Date:** 2026-11-26
+**Status:** Accepted
+
+**Context:** Persisting short-lived access tokens in `localStorage` undermines `httpOnly` cookie XSS defense (ADR-026), while rendering Elasticsearch highlights with `dangerouslySetInnerHTML` exposes stored XSS from PR titles or commit messages. Enabling Elasticsearch `"encoder": "html"` also HTML-escapes benign characters such as `&`.
+
+**Decision:** Store access tokens, user email, and role exclusively in memory (`api.ts`), bootstrap sessions on page load via the `httpOnly` `POST /auth/jwt/refresh` cookie with a shared single-flight `refreshPromise` deduplicating concurrent `401` retries, configure ES highlights with `"encoder": "html"`, and decode HTML entities in pure JS before splitting `<mark>...</mark>` segments into React elements without `dangerouslySetInnerHTML` or `innerHTML`.
+
+**Reasons:**
+- Eliminates XSS token exfiltration from `localStorage` and HTML injection in search results.
+- Avoids thundering-herd refresh token rotation races when parallel API requests return `401`.
+
+---
+
+## ADR-039 — Org-Scoped Cache Prefix for Multi-Team Admin Views
+
+**Date:** 2026-11-26
+**Status:** Accepted
+
+**Context:** Returning an empty prefix (`""`) from `tenant_prefix(org_id, None)` caused multi-team admin metric caches across distinct organizations to collide on the same Redis keys.
+
+**Decision:** Scope org-wide admin cache entries with `org:{org_id}:all:`, keep team-scoped entries under `{org_id}:{team_id}:`, reserve `"global:"` for genuinely non-tenant keys, and invalidate both team-specific and `org:{org_id}:all:` cache keys on ingestion writes.
+
+**Reasons:**
+- Guarantees strict cache isolation across tenants in admin overview mode.
+
+---
+
+## ADR-040 — Tenant-Scoped Pub/Sub Channels and Client Team Switch Cleanup
+
+**Date:** 2026-11-26
+**Status:** Accepted
+
+**Context:** Publishing authenticated events and alerts to an unscoped global `live-feed` channel alongside team/alert channels caused duplicate/triplicate WebSocket delivery and risked leaking events across tenants. Client state was also not reset on logout or team changes.
+
+**Decision:** Remove global `live-feed` broadcasts for authenticated events/alerts, publish exclusively to org- and team-scoped Redis Pub/Sub channels (`live_feed_channel`, `team_alerts_channel`), accept optional verified `team_id` in WebSocket auth frames, pass `activeTeam` into `useWebSocket`, wire real-time `type: "alert"` WS frames into UI alert state, and clear buffered WS events on team change or logout.
+
+**Reasons:**
+- Eliminates duplicate WS deliveries and cross-tenant broadcast exposure.
+
+---
+
+## ADR-041 — Environment-Gated Webhook Tenant Resolution
+
+**Date:** 2026-11-26
+**Status:** Accepted
+
+**Context:** Local seeding scripts (`seed.py`) rely on `X-Org-ID` / `X-Team-ID` headers without registering a webhook secret for every seeded team, whereas accepting caller-supplied tenant headers on public webhook endpoints in production allows cross-tenant event spoofing even when HMAC verification uses a shared fallback secret.
+
+**Decision:** Resolve tenant context on `POST /webhooks/github` and `POST /webhooks/jira` strictly from registered per-tenant HMAC secrets in `ENVIRONMENT=production` — returning HTTP `400` if `X-Org-ID` or `X-Team-ID` headers/query parameters are supplied — while permitting explicit header attribution only when `ENVIRONMENT == "local"`. Enforce `403` org ownership checks and `ON CONFLICT DO NOTHING` (`409`) uniqueness when registering webhook secrets via `POST /api/tenants/webhook-secrets`.
+
+**Reasons:**
+- Preserves local seeding workflows while closing multi-tenant webhook spoofing and secret hijacking in production.
+
+---
+
+## ADR-042 — Redis `jti` Blocklist for Refresh Token Rotation and Logout
+
+**Date:** 2026-11-26
+**Status:** Accepted
+
+**Context:** Refresh tokens issued via `httpOnly` cookies remained reusable until expiration after logout or prior rotation unless tracked server-side.
+
+**Decision:** Embed a unique UUID `jti` claim in every refresh JWT, validate it against a Redis revocation blocklist on `POST /auth/jwt/refresh`, and revoke the presented refresh token `jti` (with TTL equal to its remaining lifetime) upon both successful refresh rotation and `POST /auth/jwt/logout`.
+
+**Reasons:**
+- Prevents replay of rotated or logged-out refresh cookies with O(1) Redis lookup overhead.

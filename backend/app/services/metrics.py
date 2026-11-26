@@ -1,8 +1,9 @@
+import os
 from typing import Any
 
 from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.admin import AIOKafkaAdminClient
-from prometheus_client import Counter, Gauge
+from prometheus_client import Counter, Gauge, start_http_server
 
 WEBHOOK_EVENTS_RECEIVED_TOTAL = Counter(
     "webhook_events_received_total",
@@ -22,6 +23,16 @@ KAFKA_CONSUMER_LAG = Gauge(
 )
 
 _MONITORED_TOPICS = ("github-events", "jira-events")
+
+
+def start_consumer_metrics_server(default_port: int) -> None:
+    """Expose Prometheus /metrics for standalone Kafka consumer containers."""
+    port = int(os.getenv("METRICS_PORT", str(default_port)))
+    if port > 0:
+        try:
+            start_http_server(port)
+        except OSError:
+            pass
 
 _cache_hits = 0
 _cache_lookups = 0

@@ -6,16 +6,26 @@ from fastapi_users.authentication import AuthenticationBackend, BearerTransport,
 from fastapi_users.jwt import decode_jwt, generate_jwt
 
 from app.auth.manager import get_user_manager
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.models.user import User
 
-_settings = get_settings()
+_active_settings: Settings | None = None
 
 bearer_transport = BearerTransport(tokenUrl="/auth/jwt/login")
 
 ACCESS_TOKEN_AUDIENCE = ["fastapi-users:auth"]
 REFRESH_TOKEN_AUDIENCE = ["fastapi-users:refresh"]
 REFRESH_COOKIE_NAME = "ep_refresh_token"
+
+
+def configure_auth_settings(settings: Settings | None) -> None:
+    """Bind active app Settings so auth dependencies read app-state config instead of import defaults."""
+    global _active_settings
+    _active_settings = settings
+
+
+def _resolve_settings(settings: Settings | None = None) -> Settings:
+    return settings or _active_settings or get_settings()
 
 
 class CustomJWTStrategy(JWTStrategy[User, uuid.UUID]):
@@ -37,9 +47,10 @@ class CustomJWTStrategy(JWTStrategy[User, uuid.UUID]):
 
 
 def get_jwt_strategy() -> CustomJWTStrategy:
+    cfg = _resolve_settings()
     return CustomJWTStrategy(
-        secret=_settings.JWT_SECRET,
-        lifetime_seconds=_settings.JWT_LIFETIME_SECONDS,
+        secret=cfg.JWT_SECRET,
+        lifetime_seconds=cfg.JWT_LIFETIME_SECONDS,
         token_audience=ACCESS_TOKEN_AUDIENCE,
     )
 
@@ -58,7 +69,8 @@ fastapi_users_app = FastAPIUsers[User, uuid.UUID](
 current_active_user = fastapi_users_app.current_user(active=True)
 
 
-def generate_access_token(user: User) -> str:
+def generate_access_token(user: User, settings: Settings | None = None) -> str:
+    cfg = _resolve_settings(settings)
     data: dict[str, Any] = {
         "sub": str(user.id),
         "aud": ACCESS_TOKEN_AUDIENCE,
@@ -69,28 +81,41 @@ def generate_access_token(user: User) -> str:
     }
     return generate_jwt(
         data,
-        _settings.JWT_SECRET,
-        lifetime_seconds=_settings.JWT_LIFETIME_SECONDS,
+        cfg.JWT_SECRET,
+        lifetime_seconds=cfg.JWT_LIFETIME_SECONDS,
     )
 
 
-def generate_refresh_token(user: User) -> str:
+def generate_refresh_token(
+    user: User,
+    settings: Settings | None = None,
+    jti: str | None = None,
+) -> tuple[str, str]:
+    cfg = _resolve_settings(settings)
+    token_jti = jti or str(uuid.uuid4())
     data: dict[str, Any] = {
         "sub": str(user.id),
         "aud": REFRESH_TOKEN_AUDIENCE,
         "type": "refresh",
+        "jti": token_jti,
     }
-    return generate_jwt(
+    token = generate_jwt(
         data,
-        _settings.JWT_SECRET,
-        lifetime_seconds=_settings.REFRESH_TOKEN_LIFETIME_SECONDS,
+        cfg.JWT_SECRET,
+        lifetime_seconds=cfg.REFRESH_TOKEN_LIFETIME_SECONDS,
     )
+    return token, token_jti
 
 
-def decode_auth_token(token: str, audience: list[str] | None = None) -> dict[str, Any]:
+def decode_auth_token(
+    token: str,
+    audience: list[str] | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    cfg = _resolve_settings(settings)
     return decode_jwt(
         token,
-        _settings.JWT_SECRET,
+        cfg.JWT_SECRET,
         audience=audience or ACCESS_TOKEN_AUDIENCE,
         algorithms=["HS256"],
     )

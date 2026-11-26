@@ -8,6 +8,7 @@ interface HeaderProps {
   teams?: Team[];
   activeTeamId?: string | null;
   onSelectTeam?: (teamId: string) => void;
+  isAdmin?: boolean;
   activeAlertsCount?: number;
   onToggleAlerts?: () => void;
   userEmail?: string | null;
@@ -21,6 +22,7 @@ export function Header({
   teams = [],
   activeTeamId,
   onSelectTeam,
+  isAdmin = false,
   activeAlertsCount = 0,
   onToggleAlerts,
   userEmail,
@@ -58,10 +60,10 @@ export function Header({
             <select
               id="team-select"
               className="ep-team-select"
-              value={activeTeamId || ""}
+              value={activeTeamId ?? (isAdmin ? "all" : teams[0]?.id ?? "")}
               onChange={(e) => onSelectTeam(e.target.value)}
             >
-              <option value="">All Teams</option>
+              {isAdmin && <option value="all">All Teams (Org)</option>}
               {teams.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}

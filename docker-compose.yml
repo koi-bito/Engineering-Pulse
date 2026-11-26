@@ -145,9 +145,16 @@ services:
     depends_on:
       prometheus:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      POSTGRES_ADDR: postgres:5432
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-engineering_pulse}
+      POSTGRES_SSLMODE: disable
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
@@ -189,6 +196,8 @@ services:
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-local-github-secret}
       JIRA_WEBHOOK_SECRET: ${JIRA_WEBHOOK_SECRET:-local-jira-secret}
       WEBHOOK_RATE_LIMIT: ${WEBHOOK_RATE_LIMIT:-100/minute}
+      JWT_SECRET: ${JWT_SECRET:-local-dev-jwt-secret-minimum-32-bytes!}
+      DRAIN_SECRET: ${DRAIN_SECRET:-local-drain-secret}
     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
 
   github-consumer:
@@ -209,6 +218,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ELASTICSEARCH_URL: http://elasticsearch:9200
       ES_ENABLED: ${ES_ENABLED:-true}
+      METRICS_PORT: 8001
     entrypoint: ["/app/scripts/wait-for-migrations.sh"]
     command: ["python", "-m", "app.consumers.github_consumer"]
 
@@ -230,6 +240,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ELASTICSEARCH_URL: http://elasticsearch:9200
       ES_ENABLED: ${ES_ENABLED:-true}
+      METRICS_PORT: 8002
     entrypoint: ["/app/scripts/wait-for-migrations.sh"]
     command: ["python", "-m", "app.consumers.jira_consumer"]
 
@@ -246,6 +257,7 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-local}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-engineering_pulse}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      METRICS_PORT: 8003
     entrypoint: ["/app/scripts/wait-for-migrations.sh"]
     command: ["python", "-m", "app.consumers.dlq_consumer"]
 

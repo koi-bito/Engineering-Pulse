@@ -236,3 +236,20 @@
 
 
 
+
+---
+
+## 2026-11-26 — Security & Reliability Audit Remediation (C1–C4, H5–H9, M10–M11)
+
+- **Multi-Tenant Security (`C1`, `C2`, `C3`, `C4`, `H6`):**
+  - Fixed Redis `tenant_prefix` collision (`org:{org_id}:all:` instead of empty string) and scoped cache invalidation.
+  - Enforced fail-fast startup validation for default/short `JWT_SECRET` and `DRAIN_SECRET` in `ENVIRONMENT=production`; removed import-time `_settings` bindings in auth modules; wired both secrets into Terraform (`user_data.sh.tftpl`), Compose, and deploy workflows.
+  - Added Alembic migration `0005_alerts_org_isolation` adding `org_id` + FKs to `alert_configs` and `workflow_alerts`; enforced `X-Team-ID` UUID validation (`400`), admin-only `"all"`, and Postgres org/membership check (`403`); registered `JWTAuthMiddleware` before `CORSMiddleware` so error responses preserve CORS headers.
+  - Eliminated browser `localStorage` token/email/role storage in favor of in-memory state + `httpOnly` cookie refresh + single-flight `refreshPromise` dedup; added ES `"encoder": "html"` paired with pure-JS entity decoding and React `<mark>` splitting without `dangerouslySetInnerHTML` or `innerHTML`.
+  - Enforced environment-gated webhook tenant attribution (rejects `X-Org-ID`/`X-Team-ID` headers/params with `400` in production; permits header attribution only in `ENVIRONMENT=local`) and atomic webhook secret conflict protection (`409`).
+- **Real-Time, Anomaly Detection, Lifecycle & Observability (`H5`, `H7`, `H8`, `H9`, `M10`, `M11`):**
+  - Removed global `live-feed` broadcast leaks; wired WS team switching, real-time `type: "alert"` handling, and logout buffer cleanup.
+  - Fixed anomaly detector SQL (`UNION ALL` PR + Jira daily buckets, distinct calendar-day baseline requirement, downward drop detection, Pub/Sub auto-resolve notices) and async APScheduler execution.
+  - Made `/api/auth/register` atomic inside one transaction, added Redis `jti` blocklist for refresh rotation and logout revocation, hardened `/admin/drain-ws` with `hmac.compare_digest(X-Drain-Token, DRAIN_SECRET)`, blocked `/admin/*` and `/metrics` on ALB, and replaced dead `kafka:7071` Prometheus scrape with consumer metrics HTTP servers (`8001`–`8003`).
+  - Added `author` search filter, admin-gated `"All Teams (Org)"` dropdown, ESLint config/CI step, concurrent 401 refresh test, Grafana Postgres datasource + alert/freshness panels, ADRs `ADR-036`–`ADR-042`, runbook onboarding/rotation docs, and simulated benchmark honesty notes.
+  - *Windows Trap Caught:* Python 3.13 async tests (`ProactorEventLoop._make_self_pipe`) require running outside the terminal sandbox; `terraform validate` (no CLI installed) and live Docker/ES benchmarks + screenshots remain deferred (`Blocked: Docker offline`).
