@@ -40,3 +40,8 @@ Thumbs.db
 Building plan.md
 [Bb]uilding [Pp]lan*.md
 
+# Generated Launch Video
+brag-output/
+brag-output-*/
+
+
