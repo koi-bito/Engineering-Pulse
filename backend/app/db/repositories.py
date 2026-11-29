@@ -669,6 +669,87 @@ async def verify_team_in_org(
     return row is not None
 
 
+async def fetch_team_members(
+    conn: asyncpg.Connection,
+    team_id: uuid.UUID,
+) -> list[dict[str, Any]]:
+    """Fetch all members belonging to a team along with their user email."""
+    rows = await conn.fetch(
+        """
+        SELECT tm.user_id, u.email, tm.role, tm.joined_at
+        FROM team_members tm
+        JOIN users u ON u.id = tm.user_id
+        WHERE tm.team_id = $1
+        ORDER BY tm.joined_at ASC
+        """,
+        team_id,
+    )
+    return [dict(r) for r in rows]
+
+
+async def fetch_user_by_email(
+    conn: asyncpg.Connection,
+    email: str,
+) -> dict[str, Any] | None:
+    """Look up a user record by email (case-insensitive)."""
+    row = await conn.fetchrow(
+        """
+        SELECT id, email, org_id, team_id, role
+        FROM users
+        WHERE LOWER(email) = LOWER($1)
+        """,
+        email,
+    )
+    return dict(row) if row else None
+
+
+async def invite_team_member(
+    conn: asyncpg.Connection,
+    team_id: uuid.UUID,
+    user_id: uuid.UUID,
+    email: str,
+    role: str = "member",
+) -> dict[str, Any] | None:
+    """Insert a user into team_members; return None if already a member."""
+    mid = uuid.uuid4()
+    row = await conn.fetchrow(
+        """
+        INSERT INTO team_members (id, team_id, user_id, role)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (team_id, user_id) DO NOTHING
+        RETURNING user_id, role, joined_at
+        """,
+        mid,
+        team_id,
+        user_id,
+        role,
+    )
+    if row is not None:
+        return {
+            "user_id": row["user_id"],
+            "email": email,
+            "role": row["role"],
+            "joined_at": row["joined_at"],
+        }
+    existing = await conn.fetchrow(
+        """
+        SELECT id
+        FROM team_members
+        WHERE team_id = $1 AND user_id = $2
+        """,
+        team_id,
+        user_id,
+    )
+    if existing:
+        return None
+    return {
+        "user_id": user_id,
+        "email": email,
+        "role": role,
+        "joined_at": datetime.now(UTC),
+    }
+
+
 async def register_webhook(
     conn: asyncpg.Connection,
     org_id: uuid.UUID,

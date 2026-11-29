@@ -478,3 +478,123 @@ async def test_all_teams_admin_cache_isolated_across_orgs(
     assert res_a.json()["prs_merged_today"] == 11
     assert res_b.json()["prs_merged_today"] == 99
     assert metrics_summary_key(ORG_A, None) != metrics_summary_key(ORG_B, None)
+
+
+@pytest.mark.asyncio
+async def test_team_members_list_and_invite(
+    multi_client: AsyncClient, multi_user_db: InMemoryUserDB, multi_app
+) -> None:
+    from datetime import UTC, datetime
+
+    admin_a = multi_user_db.users[uuid.UUID("aaaaaaaa-0000-0000-0000-000000000001")]
+    member_a = multi_user_db.users[uuid.UUID("aaaaaaaa-0000-0000-0000-000000000002")]
+    admin_b = multi_user_db.users[uuid.UUID("bbbbbbbb-0000-0000-0000-000000000001")]
+    admin_a_token = generate_access_token(admin_a)
+    member_a_token = generate_access_token(member_a)
+
+    already_member_id = member_a.id
+    invitee_id = uuid.UUID("aaaaaaaa-0000-0000-0000-000000000003")
+
+    def fake_fetch(query: str, *args):
+        if "FROM team_members" in query:
+            return [
+                {
+                    "user_id": admin_a.id,
+                    "email": admin_a.email,
+                    "role": "admin",
+                    "joined_at": datetime.now(UTC),
+                }
+            ]
+        return []
+
+    def fake_fetchrow(query: str, *args):
+        if "FROM teams" in query and len(args) >= 2:
+            tid, oid = args[0], args[1]
+            if oid == ORG_A and tid in (TEAM_A1, TEAM_A2):
+                return {"id": tid, "org_id": ORG_A}
+            if oid == ORG_B and tid == TEAM_B1:
+                return {"id": tid, "org_id": ORG_B}
+            return None
+        if "FROM team_members WHERE team_id = $1 AND user_id = $2" in query:
+            tid, uid = args[0], args[1]
+            if tid == TEAM_A1 and uid == member_a.id:
+                return {"member": 1}
+            return None
+        if "FROM users" in query:
+            email = str(args[0]).lower()
+            if email == "newdev@orga.com":
+                return {"id": invitee_id, "email": "newdev@orga.com", "org_id": ORG_A, "team_id": TEAM_A1, "role": "member"}
+            if email == member_a.email.lower():
+                return {"id": already_member_id, "email": member_a.email, "org_id": ORG_A, "team_id": TEAM_A1, "role": "member"}
+            if email == admin_b.email.lower():
+                return {"id": admin_b.id, "email": admin_b.email, "org_id": ORG_B, "team_id": TEAM_B1, "role": "admin"}
+            return None
+        if "INSERT INTO team_members" in query:
+            uid = args[2]
+            if uid == already_member_id:
+                return None
+            return {"user_id": uid, "role": "member", "joined_at": datetime.now(UTC)}
+        if "FROM team_members" in query and len(args) == 2:
+            uid = args[1]
+            if uid == already_member_id:
+                return {"id": uuid.uuid4()}
+            return None
+        return None
+
+    multi_app.state.db_pool.conn.fetch_handler = fake_fetch
+    multi_app.state.db_pool.conn.fetchrow_handler = fake_fetchrow
+
+    # 1. Team member can list members
+    res_list = await multi_client.get(
+        f"/api/orgs/{ORG_A}/teams/{TEAM_A1}/members",
+        headers={"Authorization": f"Bearer {member_a_token}"},
+    )
+    assert res_list.status_code == 200
+    assert res_list.json()[0]["email"] == admin_a.email
+
+    # 2. X-Team-ID middleware rejects cross-org team header on member routes
+    res_xteam = await multi_client.get(
+        f"/api/orgs/{ORG_A}/teams/{TEAM_A1}/members",
+        headers={"Authorization": f"Bearer {member_a_token}", "X-Team-ID": str(TEAM_B1)},
+    )
+    assert res_xteam.status_code == 403
+
+    # 3. Member cannot access another team they don't belong to
+    res_other_team = await multi_client.get(
+        f"/api/orgs/{ORG_A}/teams/{TEAM_A2}/members",
+        headers={"Authorization": f"Bearer {member_a_token}"},
+    )
+    assert res_other_team.status_code == 403
+
+    # 4. Admin can invite same-org user
+    res_inv = await multi_client.post(
+        f"/api/orgs/{ORG_A}/teams/{TEAM_A1}/members/invite",
+        headers={"Authorization": f"Bearer {admin_a_token}"},
+        json={"email": "newdev@orga.com"},
+    )
+    assert res_inv.status_code == 201
+    assert res_inv.json()["email"] == "newdev@orga.com"
+
+    # 5. Inviting missing user returns 404
+    res_404 = await multi_client.post(
+        f"/api/orgs/{ORG_A}/teams/{TEAM_A1}/members/invite",
+        headers={"Authorization": f"Bearer {admin_a_token}"},
+        json={"email": "missing@orga.com"},
+    )
+    assert res_404.status_code == 404
+
+    # 6. Inviting existing team member returns 409
+    res_409 = await multi_client.post(
+        f"/api/orgs/{ORG_A}/teams/{TEAM_A1}/members/invite",
+        headers={"Authorization": f"Bearer {admin_a_token}"},
+        json={"email": member_a.email},
+    )
+    assert res_409.status_code == 409
+
+    # 7. Inviting user from Org B returns 403
+    res_cross_org = await multi_client.post(
+        f"/api/orgs/{ORG_A}/teams/{TEAM_A1}/members/invite",
+        headers={"Authorization": f"Bearer {admin_a_token}"},
+        json={"email": admin_b.email},
+    )
+    assert res_cross_org.status_code == 403

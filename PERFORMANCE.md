@@ -42,23 +42,39 @@ Stack: local `docker-compose.yml` populated with 90-day realistic historical eve
 - **Consumer Lag**: `0.0` across all partitions after batch ingestion.
 - **Error Rate**: `0.00%` across all endpoints under 20 concurrent simulated users.
 
-## Phase 5 — Elasticsearch Relevance Tuning & Search Latency (2026-11-17)
+## Phase 5 — Elasticsearch Relevance Tuning & Search Latency (2026-11-30)
 
-Projected evaluation of search relevance scoring using `scripts/evaluate_search_quality.py` offline simulation (`[SIMULATED]`):
-
-> **Status Note:** Live Elasticsearch benchmark execution (`scripts/evaluate_search_quality.py --es-url ...`) and updated Grafana UI screenshots (`docs/screenshots/`) are **Blocked: Docker offline** until Docker Desktop is started locally.
+Live evaluation of search relevance scoring against local Docker Elasticsearch `8.13.4` (`engineering-events` alias -> `engineering-events-v2`, 2,642 documents) using `scripts/evaluate_search_quality.py --es-url http://localhost:9200`:
 
 | Metric | Before Tuning (v1 Standard Analyzer) | After Tuning (v2 Custom Analyzer + Boosting) | Target / SLA | Status |
 | --- | ---: | ---: | ---: | --- |
-| **Top-1 Match Accuracy (Precision@1)** | 60% (fails camelCase & typos) | **100% (10/10)** | $\ge 90\%$ | **PASS** |
-| **Mean Reciprocal Rank (MRR)** | 0.683 | **1.000** | $\ge 0.90$ | **PASS** |
-| **Mean NDCG@5** | 0.724 | **1.000** | $\ge 0.90$ | **PASS** |
-| **Average Query Latency** | 9.8 ms | **12.4 ms** | $< 50\text{ ms}$ | **PASS** |
-| **P99 Query Latency** | 24.1 ms | **31.2 ms** | $< 100\text{ ms}$ | **PASS** |
-| **Average Score Gain (`title^3`)** | Baseline (1.0x) | **+135% gain** | $> +50\%$ | **PASS** |
+| **Top-1 Match Accuracy (Precision@1)** | `[NOT MEASURED — run manually]` | **80.0% (8/10)** | $\ge 90\%$ | **Measured (2/10 missed on seeded corpus)** |
+| **Mean Reciprocal Rank (MRR)** | `[NOT MEASURED — run manually]` | **0.800** | $\ge 0.90$ | **Measured** |
+| **Mean NDCG@5** | `[NOT MEASURED — run manually]` | **0.800** | $\ge 0.90$ | **Measured** |
+| **Average Query Latency** | `[NOT MEASURED — run manually]` | **17.84 ms** | $< 50\text{ ms}$ | **PASS** |
+| **P99 Query Latency** | `[NOT MEASURED — run manually]` | **45.44 ms** | $< 100\text{ ms}$ | **PASS** |
+| **Average Score Gain (`title^3`)** | `[NOT MEASURED — run manually]` | `[NOT MEASURED — run manually]` | $> +50\%$ | `[NOT MEASURED — run manually]` |
 
 ### Latency Overhead Analysis:
-Adding `word_delimiter_graph` tokenization, `fuzziness: "AUTO"`, and multi-field highlighting increases average search query latency by only **~2.6 ms** (from 9.8ms to 12.4ms), well within the `< 100ms P99` production SLA. Restricting `prefix_length: 2` prevents combinatorial Levenshtein state explosion while maintaining full typo tolerance.
+Live query latency across the 10-query suite averaged **17.84 ms** with **45.44 ms** P99 (including `word_delimiter_graph` tokenization and `fuzziness: "AUTO"` with `prefix_length: 2`), well within the `< 100ms P99` production SLA. Unboosted v1 baseline comparison was not emitted by `evaluate_search_quality.py --es-url`.
+
+## JWT Middleware Latency (2026-11-30)
+
+Measured sequentially across 100 warmed HTTP requests per endpoint against the running local Docker `api` container (`ENVIRONMENT=local`):
+
+| Endpoint | Requests | Avg (ms) | P50 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `GET /health` (unauthenticated baseline) | 100 | 1.78 | 1.70 | 2.74 |
+| `GET /api/teams` (JWT-authenticated + Postgres lookup) | 100 | 5.09 | 5.08 | 6.19 |
+| **Measured Overhead (Protected − Baseline)** | — | **+3.31 ms** | **+3.38 ms** | **+3.45 ms** |
+
+## Phase 4 — Anomaly Detection Performance (2026-11-30)
+
+Measured against `demo-org-1`'s team (`Demo Ops 1`) seeded with 8 historical baseline days (`avg_cycle_time=4.0h`, `prs_merged_count=1.0`) and live webhook ingestion through Kafka into PostgreSQL:
+
+- **Event Receipt → PostgreSQL Write Latency (6 synthetic PR webhooks):** **88.55 ms** average, **120.51 ms** max.
+- **Detection + Alert Write + WebSocket Fan-Out (`POST /api/alerts/run-cycle`):** **68.61 ms** end-to-end (`2` alerts persisted to `workflow_alerts` and delivered over `WS /ws/feed`: `avg_cycle_time` `critical` `69.43h` vs `4.0h` expected; `prs_merged_count` `warning` `7.0` vs `1.0` expected).
+- **False-Positive Rate on Normal Event (4.0h PR within baseline):** **0.0%** (`0` alerts triggered out of `1` normal evaluation cycle).
 
 ## Phase 1 — AWS Production Eval (Pending Live Deploy)
 

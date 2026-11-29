@@ -135,7 +135,8 @@ cd /opt/engineering-pulse
 PREV_SHA=$(cat /tmp/last-good-sha 2>/dev/null || echo "<PREV_COMMIT_SHA>")
 
 # Drain active WebSockets before switching versions
-curl -fs -X POST http://localhost:8000/admin/drain-ws || true
+DRAIN_TOKEN=$(grep -E '^DRAIN_SECRET=' .env | cut -d= -f2- || true)
+curl -fs -X POST -H "X-Drain-Token: $DRAIN_TOKEN" http://localhost:8000/admin/drain-ws || true
 sleep 2
 
 # Check out previous known-good commit and rebuild
@@ -186,7 +187,7 @@ aws cloudfront create-invalidation --distribution-id "$CF_DIST_ID" --paths "/ind
 
 ### 8.2 Registering or Rotating Tenant Webhook Secrets
 1. In production (`ENVIRONMENT=production`), webhooks reject `X-Org-ID` / `X-Team-ID` headers (`400`) and resolve tenants exclusively from registered webhook secrets.
-2. Call `POST /api/tenants/webhook-secrets` as an authenticated admin with `{ "team_id": "<TEAM_UUID>", "source": "github" | "jira", "secret": "<NEW_HIGH_ENTROPY_SECRET>" }`.
+2. Call `POST /api/orgs/{org_id}/webhooks/register` as an authenticated admin with `{ "team_id": "<TEAM_UUID>", "source": "github" | "jira", "secret": "<NEW_HIGH_ENTROPY_SECRET>" }`.
 3. To rotate global fallback/auth secrets (`github_webhook_secret`, `jira_webhook_secret`, `jwt_secret`, `drain_secret`), update `engineering-pulse/app-secrets` in AWS Secrets Manager, re-render `.env` on EC2 (or re-run user-data sync), and execute `docker compose -f docker-compose.prod.yml up -d --build`. Note that rotating `jwt_secret` immediately invalidates active access and refresh tokens.
 
 

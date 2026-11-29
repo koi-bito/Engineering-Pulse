@@ -625,7 +625,7 @@
 
 **Context:** Local seeding scripts (`seed.py`) rely on `X-Org-ID` / `X-Team-ID` headers without registering a webhook secret for every seeded team, whereas accepting caller-supplied tenant headers on public webhook endpoints in production allows cross-tenant event spoofing even when HMAC verification uses a shared fallback secret.
 
-**Decision:** Resolve tenant context on `POST /webhooks/github` and `POST /webhooks/jira` strictly from registered per-tenant HMAC secrets in `ENVIRONMENT=production` — returning HTTP `400` if `X-Org-ID` or `X-Team-ID` headers/query parameters are supplied — while permitting explicit header attribution only when `ENVIRONMENT == "local"`. Enforce `403` org ownership checks and `ON CONFLICT DO NOTHING` (`409`) uniqueness when registering webhook secrets via `POST /api/tenants/webhook-secrets`.
+**Decision:** Resolve tenant context on `POST /webhooks/github` and `POST /webhooks/jira` strictly from registered per-tenant HMAC secrets in `ENVIRONMENT=production` — returning HTTP `400` if `X-Org-ID` or `X-Team-ID` headers/query parameters are supplied — while permitting explicit header attribution only when `ENVIRONMENT == "local"`. Enforce `403` org ownership checks and `ON CONFLICT DO NOTHING` (`409`) uniqueness when registering webhook secrets via `POST /api/orgs/{org_id}/webhooks/register`.
 
 **Reasons:**
 - Closes multi-tenant webhook spoofing and secret hijacking in production (by banning `X-Org-ID`/`X-Team-ID` overrides and requiring registered secret ownership).

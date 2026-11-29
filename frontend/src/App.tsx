@@ -7,6 +7,7 @@ import { OverviewPanel } from "./components/OverviewPanel.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { Sidebar, type Section } from "./components/Sidebar.tsx";
 import { SprintBoard } from "./components/SprintBoard.tsx";
+import { RegisterPage } from "./RegisterPage.tsx";
 import { useWebSocket } from "./hooks/useWebSocket.ts";
 import {
   api,
@@ -22,6 +23,7 @@ import {
   refreshAuthToken,
   setActiveTeamId,
   setAuthToken,
+  type LoginUserResponse,
   type WorkflowAlert,
 } from "./lib/api.ts";
 import "./App.css";
@@ -52,6 +54,20 @@ export function App() {
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
+
+  useEffect(() => {
+    const onPopState = () => setRoutePath(window.location.pathname);
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const navigateTo = (path: string) => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+    setRoutePath(path);
+  };
 
   // Restore in-memory access token on page reload using httpOnly refresh cookie.
   useEffect(() => {
@@ -166,6 +182,14 @@ export function App() {
     queryClient.clear();
   };
 
+  const handleRegistered = (res: LoginUserResponse) => {
+    setToken(res.access_token);
+    setUserEmail(res.user?.email ?? null);
+    setUserRole(res.user?.role ?? getAuthUserRole());
+    queryClient.invalidateQueries();
+    navigateTo("/");
+  };
+
   const showDemoLogin = import.meta.env.VITE_SHOW_DEMO_LOGIN === "true";
 
   const apiHealthy = healthQuery.isPending
@@ -194,6 +218,11 @@ export function App() {
             <p className="ep-muted">Restoring session...</p>
           </div>
         </div>
+      ) : !token && routePath === "/register" ? (
+        <RegisterPage
+          onRegistered={handleRegistered}
+          onNavigateSignIn={() => navigateTo("/")}
+        />
       ) : !token ? (
         <div className="ep-login-container">
           <div className="ep-login-card">
@@ -228,6 +257,16 @@ export function App() {
               <button type="submit" className="ep-btn ep-btn-primary" disabled={isSubmitting}>
                 {isSubmitting ? "Signing in..." : "Sign In"}
               </button>
+              <a
+                href="/register"
+                className="ep-btn ep-btn-secondary"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateTo("/register");
+                }}
+              >
+                Create account
+              </a>
               {showDemoLogin && (
                 <button
                   type="button"

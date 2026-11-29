@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 from app.auth.backend import current_active_user
 from app.auth.roles import require_role
@@ -12,9 +12,13 @@ from app.db.pool import acquire_connection
 from app.db.repositories import (
     add_team_member,
     create_team,
+    fetch_team_members,
     fetch_teams_for_org,
+    fetch_user_by_email,
+    invite_team_member,
     register_webhook,
     verify_team_in_org,
+    verify_team_org_access,
 )
 from app.models.user import User
 
@@ -46,6 +50,17 @@ class TeamResponse(BaseModel):
     org_id: uuid.UUID
     name: str
     created_at: datetime
+
+
+class TeamMemberResponse(BaseModel):
+    user_id: uuid.UUID
+    email: str
+    role: str
+    joined_at: datetime
+
+
+class TeamMemberInviteRequest(BaseModel):
+    email: EmailStr
 
 
 @router.get("/teams", response_model=list[TeamResponse])
@@ -126,3 +141,99 @@ async def register_team_webhook(
         source=body.source,
     )
     return registration
+
+
+@router.get(
+    "/orgs/{org_id}/teams/{team_id}/members",
+    response_model=list[TeamMemberResponse],
+)
+async def list_team_members(
+    request: Request,
+    org_id: uuid.UUID,
+    team_id: uuid.UUID,
+    user: Annotated[User, Depends(current_active_user)],
+) -> list[dict[str, Any]]:
+    """List members of a team, restricted to team members and organization admins."""
+    if user.org_id != org_id and not user.is_superuser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot view members of a different organization",
+        )
+
+    async with acquire_connection(request.app.state.db_pool, "api") as conn:
+        allowed = await verify_team_org_access(
+            conn,
+            org_id=org_id,
+            team_id=team_id,
+            user_id=user.id,
+            role=user.role,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: team membership or admin role required",
+            )
+        return await fetch_team_members(conn, team_id)
+
+
+@router.post(
+    "/orgs/{org_id}/teams/{team_id}/members/invite",
+    response_model=TeamMemberResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def invite_member_to_team(
+    request: Request,
+    org_id: uuid.UUID,
+    team_id: uuid.UUID,
+    body: TeamMemberInviteRequest,
+    user: Annotated[User, Depends(require_role(["admin"]))],
+) -> dict[str, Any]:
+    """Invite an existing organization user into a team by email."""
+    if user.org_id != org_id and not user.is_superuser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot invite members into a different organization",
+        )
+
+    async with acquire_connection(request.app.state.db_pool, "api") as conn, conn.transaction():
+        team_belongs_to_org = await verify_team_in_org(conn, org_id, team_id)
+        if not team_belongs_to_org:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Team does not belong to the specified organization",
+            )
+
+        target_user = await fetch_user_by_email(conn, body.email)
+        if target_user is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found",
+            )
+
+        target_org_id = target_user.get("org_id")
+        if target_org_id is not None and str(target_org_id) != str(org_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot invite a user from a different organization",
+            )
+
+        invited = await invite_team_member(
+            conn,
+            team_id=team_id,
+            user_id=target_user["id"],
+            email=str(target_user["email"]),
+            role="member",
+        )
+        if invited is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="User is already a member of this team",
+            )
+
+    logger.info(
+        "team_member_invited",
+        org_id=str(org_id),
+        team_id=str(team_id),
+        invited_user_id=str(target_user["id"]),
+    )
+    return invited

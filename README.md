@@ -54,6 +54,19 @@ flowchart TD
 
 ---
 
+## Screenshots
+
+### Overview Dashboard & Critical Anomaly Alert
+![Overview Dashboard](docs/screenshots/dashboard.png)
+
+### Real-Time WebSocket Live Event Feed
+![Live Event Feed](docs/screenshots/live-feed.png)
+
+### Grafana Business Dashboard (Prometheus + PostgreSQL Datasources, 24h Window)
+![Grafana Business Dashboard](docs/screenshots/grafana-24h.png)
+
+---
+
 ## Tech Stack & Justifications
 
 | Component | Technology | Why This Choice? |

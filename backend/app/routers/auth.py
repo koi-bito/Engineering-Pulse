@@ -276,7 +276,10 @@ async def register(
     session = getattr(getattr(user_manager, "user_db", None), "session", None)
     if session is not None:
         await user_manager.validate_password(body.password, user_create)
-        existing = await user_manager.get_by_email(body.email)
+        try:
+            existing = await user_manager.get_by_email(body.email)
+        except exceptions.UserNotExists:
+            existing = None
         if existing is not None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -298,7 +301,11 @@ async def register(
         )
         member = TeamMember(id=uuid.uuid4(), team_id=team_id, user_id=user_id, role="admin")
         try:
-            session.add_all([org, team, created_user, member])
+            session.add(org)
+            await session.flush()
+            session.add_all([team, created_user])
+            await session.flush()
+            session.add(member)
             await session.commit()
             await session.refresh(created_user)
         except Exception:

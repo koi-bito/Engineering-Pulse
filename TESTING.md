@@ -59,26 +59,27 @@ Comprehensive guide to automated tests, verification boundaries, design trade-of
   - Multi-field boosting verification (`title^3`, `summary^2`, `message^1`) ensuring PR titles outrank commit messages.
   - Typo recovery with `fuzziness: "AUTO"` and `prefix_length: 2`.
   - Precision@1, Mean Reciprocal Rank (MRR), and Normalized Discounted Cumulative Gain (NDCG@5).
-  - **Verification status:** Live ES benchmark execution against a running Elasticsearch container is currently **Blocked: Docker offline**; the table below records offline simulation projections from `simulate_relevance_benchmark()`.
+  - **Verification status:** Executed live against Docker Elasticsearch `8.13.4` (`engineering-events` alias -> `engineering-events-v2`, 2,642 documents after `scripts/reindex_v2.py`) via `python scripts/evaluate_search_quality.py --es-url http://localhost:9200` on 2026-11-30.
 
-| # | Query | Match Type | Target Entity | Unboosted Score | Boosted Score (`title^3`) | Gain | Status |
-|---|-------|------------|---------------|-----------------|---------------------------|------|--------|
-| 1 | `authbug` | camelCase + Fuzzy | PR: "Fix auth bug in JWT middleware" | 1.84 | 4.92 | +167% | PASS (Rank 1) |
-| 2 | `cycle time` | Multi-word phrase | PR: "Optimize cycle time calculation" | 2.10 | 5.85 | +179% | PASS (Rank 1) |
-| 3 | `kafka lag` | Prefix + Keyword | Ticket: "Kafka consumer lag alert" | 1.95 | 5.40 | +177% | PASS (Rank 1) |
-| 4 | `webhook retry` | Exact Match | PR: "Implement webhook retry exponential backoff" | 2.05 | 5.70 | +178% | PASS (Rank 1) |
-| 5 | `rate limit` | Phrase Match | PR: "Configure Redis token bucket rate limiting" | 2.20 | 6.10 | +177% | PASS (Rank 1) |
-| 6 | `stalled pr` | Anomaly Match | Alert: "Stalled pull request notification" | 1.75 | 4.88 | +179% | PASS (Rank 1) |
-| 7 | `database pool` | Summary Match | Commit: "Tune asyncpg connection pool size" | 1.60 | 3.20 | +100% | PASS (Rank 1) |
-| 8 | `token expiry` | Auth Match | PR: "Rotate JWT refresh token cookie on expiry" | 2.00 | 5.50 | +175% | PASS (Rank 1) |
-| 9 | `sprint velocity` | Ticket Match | Ticket: "Sprint burndown and velocity metrics" | 1.80 | 3.60 | +100% | PASS (Rank 1) |
-| 10 | `grafana dashboard`| Body Match | Commit: "Update Grafana dashboard provisioning json" | 1.50 | 1.50 | 0% | PASS (Rank 1) |
+| # | Query | Match Type | Target Entity | Unboosted Score | Boosted Score (`title^3`) | Gain | Latency (ms) | Status |
+|---|-------|------------|---------------|-----------------|---------------------------|------|--------------|--------|
+| 1 | `auth bug` | camelCase + Multi-field | PR / Event matching `Auth` | `[NOT MEASURED — run manually]` | 5.28 | `[NOT MEASURED — run manually]` | 45.44 | PASS (Rank 1) |
+| 2 | `cycle time` | Multi-word phrase | PR / Event matching `cycle time` | `[NOT MEASURED — run manually]` | 12.38 | `[NOT MEASURED — run manually]` | 22.49 | PASS (Rank 1) |
+| 3 | `kafka lag` | Prefix + Keyword | Ticket / Event matching `Kafka` | `[NOT MEASURED — run manually]` | 12.20 | `[NOT MEASURED — run manually]` | 14.75 | PASS (Rank 1) |
+| 4 | `webhook retry` | Exact Match | PR / Event matching `webhook` | `[NOT MEASURED — run manually]` | 1.66 | `[NOT MEASURED — run manually]` | 16.76 | PASS (Rank 1) |
+| 5 | `rate limit` | Phrase Match | PR / Event matching `rate limit` | `[NOT MEASURED — run manually]` | 4.30 | `[NOT MEASURED — run manually]` | 10.94 | MISS |
+| 6 | `stalled pr` | Anomaly Match | Event matching `stalled` | `[NOT MEASURED — run manually]` | 9.37 | `[NOT MEASURED — run manually]` | 15.86 | MISS |
+| 7 | `database pool` | Summary Match | Commit / Event matching `pool` | `[NOT MEASURED — run manually]` | 7.32 | `[NOT MEASURED — run manually]` | 13.01 | PASS (Rank 1) |
+| 8 | `token expiry` | Auth Match | PR / Event matching `token` | `[NOT MEASURED — run manually]` | 7.38 | `[NOT MEASURED — run manually]` | 11.10 | PASS (Rank 1) |
+| 9 | `sprint velocity` | Ticket Match | Ticket / Event matching `sprint` | `[NOT MEASURED — run manually]` | 11.64 | `[NOT MEASURED — run manually]` | 15.28 | PASS (Rank 1) |
+| 10 | `grafana dashboard` | Body Match | Commit / Event matching `Grafana` | `[NOT MEASURED — run manually]` | 7.36 | `[NOT MEASURED — run manually]` | 12.80 | PASS (Rank 1) |
 
-- **Summary Metrics (Simulated Baseline):**
-  - Precision@1: 10/10 (100%)
-  - Mean Reciprocal Rank (MRR): 1.000
-  - Mean NDCG@5: 1.000
-  - Average Query Latency: ~12.4 ms (Target: < 100 ms P99)
+- **Summary Metrics (Live Elasticsearch Benchmark, 2026-11-30):**
+  - Precision@1: 8/10 (80.0%)
+  - Mean Reciprocal Rank (MRR): 0.800
+  - Mean NDCG@5: 0.800
+  - Average Query Latency: 17.84 ms (Target: < 100 ms P99)
+  - P99 Query Latency: 45.44 ms
 
 ### 1.5 Load & Saturation Tests (`backend/locustfile.py`)
 - Automated headless Locust scenario simulating concurrent user queries alongside signed webhook delivery.
@@ -116,4 +117,19 @@ node --experimental-strip-types --test frontend/tests/dashboard.test.ts
 # 5. Local load benchmark (requires local stack running)
 backend/.venv/Scripts/locust -f backend/locustfile.py --headless -u 5 -r 5 -t 15s --host http://localhost:8000
 ```
+
+---
+
+## Live Validation Results
+
+### 2026-11-30 — WebSocket Cross-Org Bleed Test (`WS /ws/feed`)
+- **Result:** **PASS**
+- **Setup:** Opened two authenticated WebSocket connections (`demo-org-1` team `Demo Ops 1` and `demo-org-2` team `Demo Ops 2`) and ingested a signed GitHub `pull_request` webhook (`PR 8015939`, delivery `ws-bleed-f6e90934f72946dcafaaafd0fd4bfa16`) using `demo-org-1`'s registered webhook secret.
+- **Outcome:** `demo-org-1` received the normalized `event` frame in **133.63 ms**; `demo-org-2` received **0 messages** within the 3.0s observation window.
+
+### 2026-11-30 — Environment-Gated Webhook Header Test (`POST /webhooks/github`)
+- **`ENVIRONMENT=local` (with `X-Org-ID` / `X-Team-ID` headers):** **PASS** — Returned HTTP `202` (`{"status":"accepted","event_id":"env-gate-49c1e011","deduplicated":false}`) using `GITHUB_WEBHOOK_SECRET`. (Note: webhook ingestion returns `202 Accepted`, not `200`.)
+- **`ENVIRONMENT=production` (restarted `api` container, same `X-Org-ID` / `X-Team-ID` headers):** **PASS** — Returned HTTP `400` (`{"error":"bad_request","detail":"Tenant override headers/params are not allowed on webhooks in production"}`).
+- **Cleanup:** Restored `ENVIRONMENT=local` and verified `GET /health` returned `{"status":"ok","environment":"local",...}`.
+
 

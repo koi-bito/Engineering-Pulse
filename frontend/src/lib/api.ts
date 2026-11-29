@@ -283,6 +283,26 @@ export async function loginUser(email: string, password: string): Promise<LoginU
   return data;
 }
 
+export interface RegisterPayload {
+  email: string;
+  password: string;
+  org_name: string;
+  team_name: string;
+}
+
+export interface RegisteredUser {
+  id: string;
+  email: string;
+  org_id: string | null;
+  team_id: string | null;
+  role: string;
+}
+
+export async function registerUser(payload: RegisterPayload): Promise<RegisteredUser> {
+  const { data } = await api.post<RegisteredUser>("/api/auth/register", payload);
+  return data;
+}
+
 export async function refreshAuthToken(): Promise<string | null> {
   try {
     const { data } = await api.post<LoginUserResponse>("/auth/jwt/refresh");
